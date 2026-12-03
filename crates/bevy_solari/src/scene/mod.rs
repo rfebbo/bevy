@@ -5,7 +5,7 @@ mod types;
 
 use bevy_shader::load_shader_library;
 pub use binder::RaytracingSceneBindings;
-pub use types::{RaytracingMesh3d, SolariSky};
+pub use types::{RaytracingMesh3d, RaytracingNoSunShadow, SolariSky, RAY_MASK_SUN_SHADOW};
 
 use crate::SolariPlugins;
 use bevy_app::{App, Plugin};

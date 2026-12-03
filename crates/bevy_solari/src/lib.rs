@@ -18,7 +18,7 @@ pub mod scene;
 pub mod prelude {
     pub use super::SolariPlugins;
     pub use crate::realtime::SolariLighting;
-    pub use crate::scene::{RaytracingMesh3d, SolariSky};
+    pub use crate::scene::{RaytracingMesh3d, RaytracingNoSunShadow, SolariSky};
 }
 
 use crate::realtime::SolariLightingPlugin;

@@ -22,6 +22,19 @@ use derive_more::derive::From;
 #[require(MeshMaterial3d<StandardMaterial>, Transform, SyncToRenderWorld)]
 pub struct RaytracingMesh3d(pub Handle<Mesh>);
 
+/// On a [`RaytracingMesh3d`]: it casts no shadow from the directional lights (place-99).
+///
+/// For a stand-in seen only by the tracer — an emissive surface standing for a light Solari cannot
+/// trace, or the black reflector shaping its beam — which would otherwise shadow the sun though
+/// nothing is drawn there. Rays toward its own and other emissive surfaces still meet it.
+#[derive(Component, Clone, Copy, Debug, Default, Reflect, PartialEq, Eq)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct RaytracingNoSunShadow;
+
+/// The instance mask bit that rays toward a directional light are cast with: an instance without it
+/// casts no sun shadow ([`RaytracingNoSunShadow`]). Matches `RAY_MASK_SUN_SHADOW` in the shaders.
+pub const RAY_MASK_SUN_SHADOW: u8 = 0x01;
+
 /// The sky's light, for rays that leave the scene.
 ///
 /// Without it a ray that hits nothing brings back nothing, and only the directional lights and

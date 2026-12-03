@@ -42,6 +42,7 @@ pub fn prepare_raytracing_scene_bindings(
         &MeshMaterial3d<StandardMaterial>,
         &GlobalTransform,
         Option<&PreviousGlobalTransform>,
+        Option<&super::extract::RaytracingInstanceMask>,
     )>,
     directional_lights_query: Query<(Entity, &ExtractedDirectionalLight)>,
     mesh_allocator: Res<MeshAllocator>,
@@ -157,7 +158,7 @@ pub fn prepare_raytracing_scene_bindings(
     }
 
     let mut instance_id = 0;
-    for (entity, mesh, material, transform, previous_frame_transform) in &instances_query {
+    for (entity, mesh, material, transform, previous_frame_transform, mask) in &instances_query {
         let Some(blas) = blas_manager.get(&mesh.id()) else {
             continue;
         };
@@ -179,7 +180,7 @@ pub fn prepare_raytracing_scene_bindings(
             blas,
             tlas_transform(&transform),
             Default::default(),
-            0xFF,
+            mask.map_or(0xFF, |m| m.0),
         ));
 
         transforms.get_mut().push(transform);
