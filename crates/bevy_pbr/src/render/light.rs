@@ -1234,7 +1234,9 @@ pub fn prepare_lights(
     //   lights are chosen if the light count limit is exceeded.
     directional_light_entities.sort_by_cached_key(|entity| {
         let light = directional_lights.get(*entity).unwrap().2;
-        (light.volumetric, light.shadow_maps_enabled, *entity)
+        // (`false` sorts first. Unnegated, the volumetric lights came last, and were cut off by the count of them
+        // below: a volumetric sun beside a plain moon lit no fog.)
+        (!light.volumetric, !light.shadow_maps_enabled, *entity)
     });
 
     if global_clusterable_object_meta.entity_to_index.capacity() < point_light_entities.len() {
