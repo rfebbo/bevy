@@ -212,9 +212,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     //
     // [2]: https://en.wikipedia.org/wiki/Beer%E2%80%93Lambert_law
 
-    // Use Beer's law again to accumulate the ambient light all along the path.
-    var accumulated_color = exp(-ray_length_view * (absorption + scattering)) * ambient_color *
-        ambient_intensity;
+    var accumulated_color = vec3(0.0);
 
     // This is the amount of the background that shows through. We're actually
     // going to recompute this over and over again for each directional light,
@@ -438,6 +436,11 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         background_alpha *= sample_attenuation;
         accumulated_color += sample_color * background_alpha;
     }
+
+    // place-99: the ambient light the fog scatters toward us, in the measure it hides what is behind
+    // it. (Upstream added it by how much shows *through*, regardless of density: most over the nearest
+    // surface, none over the farthest.)
+    accumulated_color += ambient_color * ambient_intensity * (1.0 - background_alpha);
 
     // We're done! Return the color with alpha so it can be blended onto the
     // render target.
