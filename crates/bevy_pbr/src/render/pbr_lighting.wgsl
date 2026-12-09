@@ -897,7 +897,7 @@ fn directional_light(
         let decal_uv = local_position.xy * vec2(-0.5, 0.5) + 0.5;
 
         // if tiled or within tile
-        if (view_bindings::clustered_decals.decals[(*light).decal_index].tag != 0u)
+        if ((view_bindings::clustered_decals.decals[(*light).decal_index].tag & 1u) != 0u)
                 || all(clamp(decal_uv, vec2(0.0), vec2(1.0)) == decal_uv)
         {
             let image_index = view_bindings::clustered_decals.decals[(*light).decal_index].base_color_texture_index;

@@ -379,6 +379,9 @@ fn extract_point_light_textures(
     }
 }
 
+/// The tag bit that marks a directional light's texture among the decals (place-99).
+pub const DIRECTIONAL_LIGHT_TEXTURE_TAG: u32 = 1 << 31;
+
 /// Extracts all textures from directional lights from the main world to the
 /// render world as clustered decals.
 fn extract_directional_light_textures(
@@ -404,7 +407,10 @@ fn extract_directional_light_textures(
             global_transform.affine().inverse().into(),
             global_transform.translation(),
             (global_transform.scale() * Vec3::ONE).length(),
-            if texture.tiled { 1 } else { 0 },
+            // (place-99) The high bit marks a directional light's texture, which the decal pass must not paint: the
+            // light textures share the decals' list, and a sun cookie kilometres across was painted onto plants as their
+            // colour. Bit 0 is still whether it tiles.
+            DIRECTIONAL_LIGHT_TEXTURE_TAG | if texture.tiled { 1 } else { 0 },
         );
     }
 }

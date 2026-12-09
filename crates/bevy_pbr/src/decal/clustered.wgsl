@@ -122,7 +122,9 @@ fn clustered_decal_iterator_next(iterator: ptr<function, ClusteredDecalIterator>
             (mesh_view_bindings::clustered_decals.decals[decal_index].local_from_world *
             vec4((*iterator).world_position, 1.0)).xyz;
 
-        if (all(decal_space_vector >= vec3(-0.5)) && all(decal_space_vector <= vec3(0.5))) {
+        // (place-99) Not a directional light's texture (its tag's high bit): that lights, it does not paint.
+        let is_light = (mesh_view_bindings::clustered_decals.decals[decal_index].tag & 0x80000000u) != 0u;
+        if (!is_light && all(decal_space_vector >= vec3(-0.5)) && all(decal_space_vector <= vec3(0.5))) {
             (*iterator).base_color_texture_index = i32(
                 mesh_view_bindings::clustered_decals.decals[decal_index].base_color_texture_index
             );
