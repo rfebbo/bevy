@@ -227,10 +227,24 @@ fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: ve
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
     // Toward a directional light (w = 0), past what casts no sun shadow (place-99: `RaytracingNoSunShadow`).
-    let cull_mask = select(RAY_NO_CULL, RAY_MASK_SUN_SHADOW, light_sample_world_position.w == 0.0);
-    let ray_hit = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, cull_mask);
-    return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    if light_sample_world_position.w == 0.0 {
+        let ray_hit = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    }
+    // Toward an emissive surface: a stand-in shades only the light it stands beside (place-99). Its beam-shaping tube
+    // is within `STAND_IN_REACH` of its own emitter, so the ray meets stand-ins only over its last stretch; before that,
+    // only what casts sun shadows (everything else). One lamp's tube no longer shadows another lamp's light.
+    let split = max(ray_t_max - STAND_IN_REACH, RAY_T_MIN);
+    if split > RAY_T_MIN {
+        let far = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, split, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        if far.kind != RAY_QUERY_INTERSECTION_NONE { return 0.0; }
+    }
+    let near = trace_ray_masked(ray_origin, ray_direction, split, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_NO_CULL);
+    return f32(near.kind == RAY_QUERY_INTERSECTION_NONE);
 }
+
+// How far from its emitter a stand-in reaches (m): a spot's tube is at most this long, ahead of its disc (place-99).
+const STAND_IN_REACH = 2.5f;
 
 fn trace_point_visibility(ray_origin: vec3<f32>, point: vec3<f32>) -> f32 {
     let ray = point - ray_origin;
