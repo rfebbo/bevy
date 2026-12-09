@@ -11,6 +11,30 @@ use bevy_platform::collections::HashMap;
 use bevy_render::{extract_resource::ExtractResource, sync_world::RenderEntity, Extract};
 use bevy_transform::components::GlobalTransform;
 
+/// **The sun's cookie, in the render world** (place-99): the first directional light's
+/// [`bevy_light::DirectionalLightTexture`], which the raster lights by (clustered decals) and the tracer ignored. Its
+/// red channel scales what reaches a point from the directional lights, as the raster's does: cloud shadows.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct SolariSunCookie {
+    pub image: AssetId<bevy_image::Image>,
+    pub local_from_world: bevy_math::Mat4,
+    pub tiled: bool,
+}
+
+pub fn extract_sun_cookie(
+    cookies: Extract<Query<(&bevy_light::DirectionalLightTexture, &GlobalTransform), bevy_ecs::query::With<bevy_light::DirectionalLight>>>,
+    mut commands: Commands,
+) {
+    match cookies.iter().next() {
+        Some((cookie, transform)) => commands.insert_resource(SolariSunCookie {
+            image: cookie.image.id(),
+            local_from_world: transform.affine().inverse().into(),
+            tiled: cookie.tiled,
+        }),
+        None => commands.remove_resource::<SolariSunCookie>(),
+    }
+}
+
 /// An instance's mask in the TLAS, in the render world (place-99): see [`RaytracingNoSunShadow`].
 #[derive(bevy_ecs::component::Component, Clone, Copy, Debug)]
 pub struct RaytracingInstanceMask(pub u8);

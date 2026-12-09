@@ -52,6 +52,7 @@ pub fn prepare_raytracing_scene_bindings(
     fallback_texture: Res<FallbackImage>,
     dfg_lut: Res<DfgLut>,
     sky: Option<Res<SolariSky>>,
+    sun_cookie: Option<Res<super::extract::SolariSunCookie>>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     render_queue: Res<RenderQueue>,
@@ -151,6 +152,17 @@ pub fn prepare_raytracing_scene_bindings(
     if material_id == 0 {
         return;
     }
+
+    // The sun's cookie (place-99), into the same texture array the materials use.
+    let cookie = sun_cookie.and_then(|c| {
+        texture_assets.get(c.image).map(|texture| {
+            let (texture_id, is_new) = textures.push_if_absent(texture.texture_view.deref(), c.image);
+            if is_new {
+                samplers.push(texture.sampler.deref());
+            }
+            (texture_id, c.local_from_world, c.tiled)
+        })
+    });
 
     if textures.is_empty() {
         textures.vec.push(fallback_texture.d2.texture_view.deref());
@@ -273,6 +285,10 @@ pub fn prepare_raytracing_scene_bindings(
         zenith: sky.zenith.to_vec4(),
         horizon: sky.horizon.to_vec4(),
         ground: sky.ground.to_vec4(),
+        cookie_from_world: cookie.map_or(bevy_math::Mat4::IDENTITY, |c| c.1),
+        cookie_texture: cookie.map_or(u32::MAX, |c| c.0),
+        cookie_tiled: cookie.is_some_and(|c| c.2) as u32,
+        _cookie_padding: Default::default(),
     });
     sky_buffer.write_buffer(&render_device, &render_queue);
 
@@ -423,6 +439,11 @@ struct GpuSky {
     zenith: Vec4,
     horizon: Vec4,
     ground: Vec4,
+    /// The sun's cookie (place-99): world to its local frame, its texture's index (`u32::MAX`: none), and whether it tiles.
+    cookie_from_world: bevy_math::Mat4,
+    cookie_texture: u32,
+    cookie_tiled: u32,
+    _cookie_padding: bevy_math::UVec2,
 }
 
 #[derive(ShaderType)]

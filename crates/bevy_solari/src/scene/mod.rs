@@ -23,7 +23,7 @@ use bevy_render::{
 };
 use binder::prepare_raytracing_scene_bindings;
 use blas::{compact_raytracing_blas, prepare_raytracing_blas, BlasManager};
-use extract::{extract_raytracing_scene, StandardMaterialAssets};
+use extract::{extract_raytracing_scene, extract_sun_cookie, StandardMaterialAssets};
 use tracing::warn;
 
 /// Creates acceleration structures and binding arrays of resources for raytracing.
@@ -64,7 +64,7 @@ impl Plugin for RaytracingScenePlugin {
             .init_gpu_resource::<BlasManager>()
             .init_gpu_resource::<StandardMaterialAssets>()
             .insert_resource(RaytracingSceneBindings::new())
-            .add_systems(ExtractSchedule, extract_raytracing_scene)
+            .add_systems(ExtractSchedule, (extract_raytracing_scene, extract_sun_cookie))
             .add_systems(
                 Render,
                 (

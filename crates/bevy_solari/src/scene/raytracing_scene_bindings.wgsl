@@ -97,6 +97,25 @@ struct Sky {
     zenith: vec4<f32>,
     horizon: vec4<f32>,
     ground: vec4<f32>,
+    // The sun's cookie (place-99: `SolariSunCookie`): world to its frame, its texture (0xFFFFFFFF: none), tiled.
+    cookie_from_world: mat4x4<f32>,
+    cookie_texture: u32,
+    cookie_tiled: u32,
+    _cookie_padding: vec2<u32>,
+}
+
+// How much of the directional lights reaches `p` through the sun's cookie: its red channel, mapped as the raster maps a
+// directional light's texture (`pbr_lighting.wgsl`): the frame's x and y, a tile from -1 to 1.
+fn sun_cookie(p: vec3<f32>) -> f32 {
+    if sky.cookie_texture == 0xFFFFFFFFu { return 1.0; }
+    let local = (sky.cookie_from_world * vec4(p, 1.0)).xyz;
+    var uv = local.xy * vec2(-0.5, 0.5) + 0.5;
+    if sky.cookie_tiled != 0u {
+        uv = fract(uv);
+    } else if any(uv != clamp(uv, vec2(0.0), vec2(1.0))) {
+        return 1.0;
+    }
+    return sample_texture(sky.cookie_texture, uv).r;
 }
 
 // The light arriving along a ray that left the scene (`SolariSky`): horizon to zenith above, the
