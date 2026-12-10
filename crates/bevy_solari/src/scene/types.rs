@@ -50,6 +50,9 @@ pub struct SolariSky {
     pub zenith: bevy_color::LinearRgba,
     pub horizon: bevy_color::LinearRgba,
     pub ground: bevy_color::LinearRgba,
+    /// Which way is up for it (place-99: on a planet up is not `+Y`, and the half of the sky below
+    /// `y = 0` was read as ground). Unit length; `+Y` by default.
+    pub up: bevy_math::Vec3,
 }
 
 impl Default for SolariSky {
@@ -59,6 +62,7 @@ impl Default for SolariSky {
             zenith: bevy_color::LinearRgba::BLACK,
             horizon: bevy_color::LinearRgba::BLACK,
             ground: bevy_color::LinearRgba::BLACK,
+            up: bevy_math::Vec3::Y,
         }
     }
 }

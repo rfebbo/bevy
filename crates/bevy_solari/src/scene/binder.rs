@@ -285,6 +285,7 @@ pub fn prepare_raytracing_scene_bindings(
         zenith: sky.zenith.to_vec4(),
         horizon: sky.horizon.to_vec4(),
         ground: sky.ground.to_vec4(),
+        up: sky.up.normalize_or(bevy_math::Vec3::Y).extend(0.0),
         cookie_from_world: cookie.map_or(bevy_math::Mat4::IDENTITY, |c| c.1),
         cookie_texture: cookie.map_or(u32::MAX, |c| c.0),
         cookie_tiled: cookie.is_some_and(|c| c.2) as u32,
@@ -439,6 +440,8 @@ struct GpuSky {
     zenith: Vec4,
     horizon: Vec4,
     ground: Vec4,
+    /// Which way is up for the sky (place-99).
+    up: Vec4,
     /// The sun's cookie (place-99): world to its local frame, its texture's index (`u32::MAX`: none), and whether it tiles.
     cookie_from_world: bevy_math::Mat4,
     cookie_texture: u32,

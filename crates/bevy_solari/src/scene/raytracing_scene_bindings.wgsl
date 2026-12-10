@@ -97,6 +97,8 @@ struct Sky {
     zenith: vec4<f32>,
     horizon: vec4<f32>,
     ground: vec4<f32>,
+    // Which way is up for the sky (place-99: not +Y on a planet).
+    up: vec4<f32>,
     // The sun's cookie (place-99: `SolariSunCookie`): world to its frame, its texture (0xFFFFFFFF: none), tiled.
     cookie_from_world: mat4x4<f32>,
     cookie_texture: u32,
@@ -121,10 +123,11 @@ fn sun_cookie(p: vec3<f32>) -> f32 {
 // The light arriving along a ray that left the scene (`SolariSky`): horizon to zenith above, the
 // ground's below. Black unless the app sets one.
 fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
-    if direction.y < 0.0 {
+    let height = dot(direction, sky.up.xyz);
+    if height < 0.0 {
         return sky.ground.rgb;
     }
-    return mix(sky.horizon.rgb, sky.zenith.rgb, sqrt(direction.y));
+    return mix(sky.horizon.rgb, sky.zenith.rgb, sqrt(min(height, 1.0)));
 }
 
 // Where a ReSTIR GI sample of the sky is put: along its ray, far enough that moving the shading point
