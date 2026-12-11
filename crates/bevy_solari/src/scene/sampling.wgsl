@@ -244,8 +244,10 @@ fn trace_light_visibility(ray_origin: vec3<f32>, light_sample_world_position: ve
     return f32(near.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 
-// How far from its emitter a stand-in reaches (m): a spot's tube is at most this long, ahead of its disc (place-99).
-const STAND_IN_REACH = 2.5f;
+// How far from its emitter a stand-in reaches (m): a spot's tube is at most this long, ahead of its disc (place-99). It was
+// 2.5 m, and a lamp's tube floating within that of another light (a torch held over a work lamp) still threw a black
+// cylinder of shadow from it; place-99's tubes are at most 0.49 m now (`raytrace::traced_lamps`).
+const STAND_IN_REACH = 0.5f;
 
 fn trace_point_visibility(ray_origin: vec3<f32>, point: vec3<f32>) -> f32 {
     let ray = point - ray_origin;
