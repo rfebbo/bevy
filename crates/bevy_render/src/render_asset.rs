@@ -422,7 +422,7 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
             cached_state.state.apply(world);
             if let Some(mut b) = world.get_resource_mut::<RenderAssetExtractBytesPerFrame>() {
                 if left.0 > 0 || b.waiting.contains_key(core::any::type_name::<A>()) {
-                    b.bypass_change_detection().waiting.insert(core::any::type_name::<A>(), left);
+                    bevy_ecs::change_detection::DetectChangesMut::bypass_change_detection(&mut b).waiting.insert(core::any::type_name::<A>(), left);
                 }
             }
         },
