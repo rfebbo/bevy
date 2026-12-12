@@ -285,9 +285,16 @@ fn collect_render_assets_to_reextract<A: RenderAsset>(
 /// instance data) seeing one consistent set of meshes that arrived this frame; a mesh still waiting is drawn as a mesh
 /// still loading is: not yet. A changed asset is marked modified only in the frame it is taken, so its old version is
 /// not freed while it is still being drawn.
-#[derive(Resource, Clone, Copy, Debug, Default)]
+///
+/// **Oldest first** (2026-12-12): the waiting were a hash set taken from its start, so with new assets arriving every
+/// frame (the ray tracer's copies of everything, at the switch) the ones that hashed late could wait without end — a
+/// plant drawn only as its traced shadow, a tile of ground gone. They are a queue now: what waits longest goes first, so
+/// nothing waits longer than the backlog takes to clear.
+#[derive(Resource, Clone, Debug, Default)]
 pub struct RenderAssetExtractBytesPerFrame {
     pub max_bytes: Option<usize>,
+    /// What is waiting, by asset type: how many, and their bytes (written each frame by the extraction; to be logged).
+    pub waiting: bevy_platform::collections::HashMap<&'static str, (usize, usize)>,
 }
 
 /// Extracts all created or modified assets of the corresponding [`RenderAsset::SourceAsset`] type
@@ -297,8 +304,10 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
     mut extracted_assets: ResMut<ExtractedAssets<A>>,
     mut main_world: ResMut<MainWorld>,
     // (place-99: kept from frame to frame — what the budget left waiting — with which of them changed rather than came.)
+    // (And in the order they came: `queue`, oldest first, holding each id once — what `needs_extracting` holds.)
     mut needs_extracting: Local<HashSet<AssetId<A::SourceAsset>>>,
     mut waiting_modified: Local<HashSet<AssetId<A::SourceAsset>>>,
+    mut queue: Local<alloc::collections::VecDeque<AssetId<A::SourceAsset>>>,
 ) {
     extracted_assets.extracted.clear();
     extracted_assets.removed.clear();
@@ -315,8 +324,15 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
         |world, mut cached_state: Mut<CachedExtractRenderAssetSystemState<A>>| {
             let (mut events, mut assets, maybe_render_assets) = cached_state.state.get_mut(world).unwrap();
 
+            let mut wants = |id: AssetId<A::SourceAsset>, needs: &mut HashSet<_>| {
+                if needs.insert(id) {
+                    queue.push_back(id);
+                }
+            };
             if let Some(reextract_ids) = reextract_ids {
-                needs_extracting.extend(reextract_ids);
+                for id in reextract_ids {
+                    wants(id, &mut needs_extracting);
+                }
             }
 
             for event in events.read() {
@@ -326,10 +342,10 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                 )]
                 match event {
                     AssetEvent::Added { id } => {
-                        needs_extracting.insert(*id);
+                        wants(*id, &mut needs_extracting);
                     }
                     AssetEvent::Modified { id } => {
-                        needs_extracting.insert(*id);
+                        wants(*id, &mut needs_extracting);
                         waiting_modified.insert(*id);
                     }
                     AssetEvent::Removed { .. } => {
@@ -351,22 +367,30 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
             // Taken this frame: all of them, or (with a budget) as many as fit, the rest left waiting.
             let mut spent = 0usize;
             let taking: Vec<_> = match budget {
-                None => needs_extracting.drain().collect(),
+                None => {
+                    queue.clear();
+                    needs_extracting.drain().collect()
+                }
                 Some(max) => {
                     let mut taking = Vec::new();
-                    for id in needs_extracting.iter() {
+                    while let Some(id) = queue.front().copied() {
+                        // (One gone unused while it waited is in the queue still, and no longer wanted.)
+                        if !needs_extracting.contains(&id) {
+                            queue.pop_front();
+                            continue;
+                        }
                         if !taking.is_empty() && spent >= max {
                             break;
                         }
-                        spent += assets.get(*id).and_then(|a| A::byte_len(a)).unwrap_or(0);
-                        taking.push(*id);
-                    }
-                    for id in &taking {
-                        needs_extracting.remove(id);
+                        queue.pop_front();
+                        needs_extracting.remove(&id);
+                        spent += assets.get(id).and_then(|a| A::byte_len(a)).unwrap_or(0);
+                        taking.push(id);
                     }
                     taking
                 }
             };
+            let left = (needs_extracting.len(), needs_extracting.iter().map(|id| assets.get(*id).and_then(|a| A::byte_len(a)).unwrap_or(0)).sum::<usize>());
             for id in taking {
                 if waiting_modified.remove(&id) {
                     extracted_assets.modified.insert(id);
@@ -396,6 +420,11 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
             }
 
             cached_state.state.apply(world);
+            if let Some(mut b) = world.get_resource_mut::<RenderAssetExtractBytesPerFrame>() {
+                if left.0 > 0 || b.waiting.contains_key(core::any::type_name::<A>()) {
+                    b.bypass_change_detection().waiting.insert(core::any::type_name::<A>(), left);
+                }
+            }
         },
     );
 }
