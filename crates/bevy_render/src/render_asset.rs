@@ -275,19 +275,36 @@ fn collect_render_assets_to_reextract<A: RenderAsset>(
     }
 }
 
+/// **place-99: the most bytes of each asset type taken into the render world in a frame** (a main-world resource).
+///
+/// Unset, every asset created or changed is extracted in the frame it changed, as upstream. Set, the assets changed
+/// are taken until their [`RenderAsset::byte_len`]s reach `max_bytes` (and always at least one), and the rest wait in
+/// the main world for the next frame. Flying into new ground made a few hundred meshes at once, and their extraction,
+/// allocation, copying and preparation all landed in one frame (up to 1.5 s in `allocate_and_free_meshes`).
+/// Deferring at extraction, not later, keeps every stage downstream (the mesh allocator, the BLAS builder, the GPU
+/// instance data) seeing one consistent set of meshes that arrived this frame; a mesh still waiting is drawn as a mesh
+/// still loading is: not yet. A changed asset is marked modified only in the frame it is taken, so its old version is
+/// not freed while it is still being drawn.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct RenderAssetExtractBytesPerFrame {
+    pub max_bytes: Option<usize>,
+}
+
 /// Extracts all created or modified assets of the corresponding [`RenderAsset::SourceAsset`] type
 /// into the "render world", including any assets invalidated by device recovery.
 pub(crate) fn extract_render_asset<A: RenderAsset>(
     mut to_reextract: Option<ResMut<RenderAssetsToReExtract<A>>>,
     mut extracted_assets: ResMut<ExtractedAssets<A>>,
     mut main_world: ResMut<MainWorld>,
+    // (place-99: kept from frame to frame — what the budget left waiting — with which of them changed rather than came.)
     mut needs_extracting: Local<HashSet<AssetId<A::SourceAsset>>>,
+    mut waiting_modified: Local<HashSet<AssetId<A::SourceAsset>>>,
 ) {
     extracted_assets.extracted.clear();
     extracted_assets.removed.clear();
     extracted_assets.modified.clear();
     extracted_assets.added.clear();
-    needs_extracting.clear();
+    let budget = main_world.get_resource::<RenderAssetExtractBytesPerFrame>().and_then(|b| b.max_bytes);
 
     let reextract_ids = to_reextract
         .as_mut()
@@ -313,7 +330,7 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                     }
                     AssetEvent::Modified { id } => {
                         needs_extracting.insert(*id);
-                        extracted_assets.modified.insert(*id);
+                        waiting_modified.insert(*id);
                     }
                     AssetEvent::Removed { .. } => {
                         // We don't care that the asset was removed from Assets<T> in the main world.
@@ -321,6 +338,7 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                     }
                     AssetEvent::Unused { id } => {
                         needs_extracting.remove(id);
+                        waiting_modified.remove(id);
                         extracted_assets.modified.remove(id);
                         extracted_assets.removed.insert(*id);
                     }
@@ -330,7 +348,29 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
                 }
             }
 
-            for id in needs_extracting.drain() {
+            // Taken this frame: all of them, or (with a budget) as many as fit, the rest left waiting.
+            let mut spent = 0usize;
+            let taking: Vec<_> = match budget {
+                None => needs_extracting.drain().collect(),
+                Some(max) => {
+                    let mut taking = Vec::new();
+                    for id in needs_extracting.iter() {
+                        if !taking.is_empty() && spent >= max {
+                            break;
+                        }
+                        spent += assets.get(*id).and_then(|a| A::byte_len(a)).unwrap_or(0);
+                        taking.push(*id);
+                    }
+                    for id in &taking {
+                        needs_extracting.remove(id);
+                    }
+                    taking
+                }
+            };
+            for id in taking {
+                if waiting_modified.remove(&id) {
+                    extracted_assets.modified.insert(id);
+                }
                 if let Some(asset) = assets.get(id) {
                     let asset_usage = A::asset_usage(asset);
                     if asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
