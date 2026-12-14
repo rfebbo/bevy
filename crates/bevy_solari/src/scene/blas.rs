@@ -23,7 +23,13 @@ const MAX_COMPACTION_VERTICES_PER_FRAME: u32 = 400_000;
 #[derive(Resource, Default)]
 pub struct BlasManager {
     blas: HashMap<AssetId<Mesh>, Blas>,
-    compaction_queue: VecDeque<(AssetId<Mesh>, u32, bool)>,
+    /// `(mesh, vertices, compaction started, generation)`.
+    compaction_queue: VecDeque<(AssetId<Mesh>, u32, bool, u32)>,
+    /// **Which build of each mesh's BLAS is current** (place-99, 2026-12-14). A mesh modified while its last BLAS was
+    /// still queued left that entry in the queue beside the new one, so the new BLAS could be asked to prepare its
+    /// compaction twice, which wgpu treats as a fatal validation error ("Compaction is already being prepared"). An
+    /// entry whose generation is not the mesh's current one is dropped.
+    generation: HashMap<AssetId<Mesh>, u32>,
 }
 
 impl BlasManager {
@@ -46,6 +52,9 @@ pub fn prepare_raytracing_blas(
         .chain(extracted_meshes.modified.iter())
     {
         blas_manager.blas.remove(asset_id);
+        if extracted_meshes.removed.contains(asset_id) {
+            blas_manager.generation.remove(asset_id);
+        }
     }
 
     if extracted_meshes.extracted.is_empty() {
@@ -65,9 +74,14 @@ pub fn prepare_raytracing_blas(
                 allocate_blas(&vertex_slice, &index_slice, asset_id, mesh.raytracing_alpha_tested, &render_device);
 
             blas_manager.blas.insert(*asset_id, blas);
+            let generation = {
+                let g = blas_manager.generation.entry(*asset_id).or_insert(0);
+                *g = g.wrapping_add(1);
+                *g
+            };
             blas_manager
                 .compaction_queue
-                .push_back((*asset_id, blas_size.vertex_count, false));
+                .push_back((*asset_id, blas_size.vertex_count, false, generation));
 
             (*asset_id, vertex_slice, index_slice, blas_size)
         })
@@ -115,9 +129,12 @@ pub fn compact_raytracing_blas(
     {
         meshes_processed += 1;
 
-        let (mesh, vertex_count, compaction_started) =
+        let (mesh, vertex_count, compaction_started, generation) =
             blas_manager.compaction_queue.pop_front().unwrap();
 
+        if blas_manager.generation.get(&mesh) != Some(&generation) {
+            continue;
+        }
         let Some(blas) = blas_manager.get(&mesh) else {
             continue;
         };
@@ -137,7 +154,7 @@ pub fn compact_raytracing_blas(
         // BLAS not ready for compaction, put back in queue
         blas_manager
             .compaction_queue
-            .push_back((mesh, vertex_count, true));
+            .push_back((mesh, vertex_count, true, generation));
     }
 }
 
