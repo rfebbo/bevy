@@ -92,7 +92,9 @@ pub(crate) fn create_raw_vulkan_instance(
                 }
             })),
         )
-        .map(|raw_instance| Instance::from_hal::<Vulkan>(raw_instance))
+        // (With the flags it was made with: `from_hal` took the defaults, which in a release build validate every indirect
+        // draw — place-99's wgpu fork, 2026-12-14.)
+        .map(|raw_instance| Instance::from_hal_with_flags::<Vulkan>(raw_instance, instance_descriptor.flags))
         .unwrap_or_else(|_| Instance::new(instance_descriptor))
     }
 }
