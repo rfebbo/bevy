@@ -28,6 +28,12 @@ fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin
         return;
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    // An unlit pixel takes no light (place-99, `gbuffer_utils::ResolvedGPixel::unlit`).
+    if surface.unlit {
+        reservoirs_b[pixel_index] = empty_reservoir();
+        textureStore(view_output, global_id.xy, vec4(0.0));
+        return;
+    }
 
     let initial = generate_initial_path(surface.world_position, surface.world_normal, surface.material, workgroup_id.xy, global_id.xy, &rng);
     textureStore(view_output, global_id.xy, vec4(initial.radiance, 0.0));
@@ -54,6 +60,13 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
     let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    // An unlit pixel is its colour, as the raster deferred pass draws it: no light, and not multiplied by the view's
+    // exposure, which took an unlit screen or sky at a daylight exposure (~1/10 000) to black (place-99).
+    if surface.unlit {
+        reservoirs_a[pixel_index] = empty_reservoir();
+        textureStore(view_output, global_id.xy, vec4(surface.material.emissive, 1.0));
+        return;
+    }
 
     let input_reservoir = reservoirs_b[pixel_index];
     let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);

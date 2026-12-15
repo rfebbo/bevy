@@ -17,6 +17,11 @@ fn initial_and_shade(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(gl
     if depth == 0.0 { return; }
 
     let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
+    // An unlit pixel is its colour, unlit and unexposed (place-99, `gbuffer_utils::ResolvedGPixel::unlit`).
+    if surface.unlit {
+        textureStore(view_output, global_id.xy, vec4(surface.material.emissive, 1.0));
+        return;
+    }
 
     let path = generate_initial_path(surface.world_position, surface.world_normal, surface.material, workgroup_id.xy, global_id.xy, &rng);
 
