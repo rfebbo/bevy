@@ -213,6 +213,11 @@ impl UiSurface {
                         },
                         align_items: Some(taffy::style::AlignItems::START),
                         justify_items: Some(taffy::style::JustifyItems::START),
+                        // (place-99) One row and one column, each exactly the viewport (minmax(0, 1fr)). With implicit
+                        // auto tracks, Taffy 0.14 sizes the track to the root's content, so a root of height 100% grew
+                        // past the screen to fit what was in it (0.19 with Taffy 0.10 kept it to the screen).
+                        grid_template_rows: vec![taffy::style_helpers::flex::<f32, taffy::style::TrackSizingFunction>(1.0).into()],
+                        grid_template_columns: vec![taffy::style_helpers::flex::<f32, taffy::style::TrackSizingFunction>(1.0).into()],
                         ..default()
                     })
                     .unwrap();
