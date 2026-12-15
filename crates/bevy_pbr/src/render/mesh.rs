@@ -3535,9 +3535,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
         // place-99: a forward opaque material on a `ForwardGbuffer` camera is in the G-buffer, so the SSR
         // pass after the opaque pass adds its environment-map specular (or what SSR finds instead). Leave
         // that term out here, as the deferred lighting pass does, or it is counted twice.
+        // (0.20: a material reading the transmission texture has no key bit here; it is drawn in the transmissive
+        // phase, after SSR, and is not in the G-buffer, so it loses its environment specular on such a camera.)
         if key.contains(MeshPipelineKey::FORWARD_GBUFFER | MeshPipelineKey::SCREEN_SPACE_REFLECTIONS)
             && pass == MeshPipelineKey::BLEND_OPAQUE
-            && !key.contains(MeshPipelineKey::READS_VIEW_TRANSMISSION_TEXTURE)
         {
             shader_defs.push("SCREEN_SPACE_REFLECTIONS".into());
         }
