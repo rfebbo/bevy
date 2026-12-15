@@ -1,5 +1,14 @@
-use bevy_ecs::resource::Resource;
+use alloc::sync::Arc;
+use bevy_ecs::{resource::Resource, world::World};
 use core::time::Duration;
+
+/// **A frame pacer** (place-99, 2026-12-14): called by the winit runner right after each `App::update` — after the
+/// frame has been extracted for the render thread — and before the window events that arrived meanwhile are handed to
+/// the next update. A frame cap that sleeps here delays when the next frame *reads its input*, not when the last one
+/// reaches the GPU: the frame that reads input is drawn straight after, which is the latency half of NVIDIA's Reflex.
+/// (A cap that sleeps in `Last` sits between a frame's input and its extraction, adding the whole sleep to its latency.)
+#[derive(Resource, Clone)]
+pub struct FramePacer(pub Arc<dyn Fn(&World) + Send + Sync>);
 
 /// Settings for the [`WinitPlugin`](super::WinitPlugin).
 #[derive(Debug, Resource, Clone)]
