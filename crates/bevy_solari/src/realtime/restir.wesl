@@ -267,7 +267,7 @@ fn merge_reservoirs(
         @if(SPATIAL_MERGE)
         let visibility = trace_visibility(primary_ray_origin(other_world_position, other_world_normal, view.world_position), canonical_sample_at_other.sample_world_position);
         @else
-        let visibility = trace_visibility_previous_frame(primary_ray_origin(other_world_position, other_world_normal, previous_view.world_position), canonical_sample_at_other.sample_world_position);
+        let visibility = trace_visibility_previous_frame(primary_ray_origin(other_world_position, other_world_normal, previous_view_world_position()), canonical_sample_at_other.sample_world_position);
         canonical_sample_at_other.target_function *= visibility;
     }
 
@@ -374,4 +374,12 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
     } else {
         return ReservoirContribution(vec3(0.0), 0.0, vec4(reservoir.sample_point_world_position, 1.0));
     }
+}
+
+// Where last frame's camera stood (place-99): 0.20's `PreviousViewUniforms` carries no position, so it is undone from
+// `view_from_world` (a rigid transform: the position is minus the rotation's transpose times the translation).
+fn previous_view_world_position() -> vec3<f32> {
+    let m = previous_view.view_from_world;
+    let r = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
+    return -(transpose(r) * m[3].xyz);
 }
