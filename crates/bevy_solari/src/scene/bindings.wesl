@@ -76,6 +76,10 @@ struct DirectionalLight {
 struct EnvironmentMapLight {
     light_from_world: mat3x3<f32>,
     intensity: f32,
+    // The sun's cookie (place-99: `SolariSunCookie`): world to its frame, whether there is one, whether it tiles.
+    cookie_from_world: mat4x4<f32>,
+    cookie_present: u32,
+    cookie_tiled: u32,
 }
 
 const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
@@ -99,6 +103,21 @@ const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
 @group(0) @binding(16) var environment_map: texture_cube<f32>;
 @group(0) @binding(17) var environment_map_sampler: sampler;
 @group(0) @binding(18) var<storage> environment_map_light: EnvironmentMapLight;
+@group(0) @binding(19) var sun_cookie_texture: texture_2d<f32>;
+
+// How much of the directional lights reaches `p` through the sun's cookie (place-99): its red channel, mapped as the
+// raster maps a directional light's texture: the frame's x and y, a tile from -1 to 1.
+fn sun_cookie(p: vec3<f32>) -> f32 {
+    if environment_map_light.cookie_present == 0u { return 1.0; }
+    let local = (environment_map_light.cookie_from_world * vec4(p, 1.0)).xyz;
+    var uv = local.xy * vec2(-0.5, 0.5) + 0.5;
+    if environment_map_light.cookie_tiled != 0u {
+        uv = fract(uv);
+    } else if any(uv != clamp(uv, vec2(0.0), vec2(1.0))) {
+        return 1.0;
+    }
+    return textureSampleLevel(sun_cookie_texture, environment_map_sampler, uv, 0.0).r;
+}
 
 const RAY_T_MIN = 0.001f;
 const RAY_T_MAX = 100000.0f;

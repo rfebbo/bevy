@@ -1,7 +1,7 @@
 import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u};
 import bevy_render::maths::{PI_2, orthonormalize};
-import package::scene::bindings::{trace_ray, trace_ray_previous_frame, trace_ray_masked, trace_ray_previous_frame_masked, RAY_NO_CULL, RAY_MASK_SUN_SHADOW, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, LIGHT_SOURCE_KIND_DIRECTIONAL, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::bindings::{trace_ray, trace_ray_previous_frame, trace_ray_masked, trace_ray_previous_frame_masked, sun_cookie, RAY_NO_CULL, RAY_MASK_SUN_SHADOW, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, LIGHT_SOURCE_KIND_DIRECTIONAL, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
 
 enable wgpu_ray_query;
 
@@ -245,7 +245,8 @@ fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
     // Toward a directional light (w = 0), past what casts no sun shadow (place-99: `RaytracingNoSunShadow`).
     if point.w == 0.0 {
         let ray_hit = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
-        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+        // Through the sun's cookie (place-99): the clouds' shadow.
+        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE) * sun_cookie(ray_origin);
     }
     // Toward an emissive surface: a stand-in shades only the light it stands beside (place-99). Its beam-shaping tube
     // is within `STAND_IN_REACH` of its own emitter, so the ray meets stand-ins only over its last stretch; before that,
@@ -275,7 +276,8 @@ fn trace_visibility_previous_frame(ray_origin: vec3<f32>, point: vec4<f32>) -> f
     // Toward a directional light (w = 0), past what casts no sun shadow (place-99: `RaytracingNoSunShadow`).
     if point.w == 0.0 {
         let ray_hit = trace_ray_previous_frame_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
-        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+        // Through the sun's cookie (place-99): the clouds' shadow.
+        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE) * sun_cookie(ray_origin);
     }
     // Toward an emissive surface: a stand-in shades only the light it stands beside (place-99). Its beam-shaping tube
     // is within `STAND_IN_REACH` of its own emitter, so the ray meets stand-ins only over its last stretch; before that,

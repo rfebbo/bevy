@@ -2,9 +2,9 @@ use super::{
     allocator::RetainedBindingArray, lights::GpuLightSource, RaytracingSceneBindings,
     TlasInstanceSetupPipeline,
 };
-use crate::scene::extract::ExtractedEnvironmentMapLight;
+use crate::scene::extract::{ExtractedEnvironmentMapLight, SolariSunCookie};
 use bevy_ecs::system::{Res, ResMut};
-use bevy_math::Mat3;
+use bevy_math::{Mat3, Mat4};
 use bevy_pbr::DfgLut;
 use bevy_render::{
     render_asset::RenderAssets,
@@ -27,6 +27,7 @@ pub struct BindGroupCacheState {
     last_light_count: u32,
     last_dfg_ids: Option<(TextureViewId, SamplerId)>,
     last_environment_map_light_id: Option<TextureViewId>,
+    last_sun_cookie_id: Option<TextureViewId>,
     pub dummy_buffer: Buffer,
 }
 
@@ -47,6 +48,7 @@ impl BindGroupCacheState {
             last_light_count: 0,
             last_dfg_ids: None,
             last_environment_map_light_id: None,
+            last_sun_cookie_id: None,
             dummy_buffer,
         }
     }
@@ -90,6 +92,7 @@ impl RaytracingSceneBindings {
         dfg_view: &TextureView,
         dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
+        sun_cookie: &TextureView,
     ) -> bool {
         let mut invalid = self.bind_groups.invalid;
         self.bind_groups.invalid = false;
@@ -126,6 +129,12 @@ impl RaytracingSceneBindings {
             invalid = true;
         }
 
+        let sun_cookie_id = Some(sun_cookie.id());
+        if self.bind_groups.last_sun_cookie_id != sun_cookie_id {
+            self.bind_groups.last_sun_cookie_id = sun_cookie_id;
+            invalid = true;
+        }
+
         invalid
     }
 
@@ -138,6 +147,7 @@ impl RaytracingSceneBindings {
         dfg_view: &TextureView,
         dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
+        sun_cookie: &TextureView,
     ) -> BindGroup {
         let _span = info_span!("create_bind_group").entered();
         let dummy = &self.bind_groups.dummy_buffer;
@@ -241,6 +251,7 @@ impl RaytracingSceneBindings {
                 environment_map_light,
                 &self.environment_map_light_sampler,
                 &self.environment_map_light_buffer,
+                sun_cookie,
             )),
         )
     }
@@ -254,6 +265,7 @@ impl RaytracingSceneBindings {
         dfg_view: &TextureView,
         dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
+        sun_cookie: &TextureView,
     ) -> BindGroup {
         if let Some(bind_group) = &self.bind_groups.cached[current_index] {
             return bind_group.clone();
@@ -269,6 +281,7 @@ impl RaytracingSceneBindings {
             dfg_view,
             dfg_sampler,
             environment_map_light,
+            sun_cookie,
         );
         if self.tlas.previous_binding_is_stable() {
             self.bind_groups.cached[current_index] = Some(bind_group.clone());
@@ -283,6 +296,7 @@ pub fn prepare_raytracing_scene_bind_group(
     fallback_texture: Res<FallbackImage>,
     dfg_lut: Res<DfgLut>,
     extracted_environment_map_light: Res<ExtractedEnvironmentMapLight>,
+    sun_cookie: Option<Res<SolariSunCookie>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline_cache: Res<PipelineCache>,
@@ -326,8 +340,15 @@ pub fn prepare_raytracing_scene_bind_group(
             &fallback_texture.d2.sampler,
         ));
 
+    // The sun's cookie (place-99): its texture, or the fallback, with its frame in the light's buffer.
+    let cookie = sun_cookie
+        .as_deref()
+        .and_then(|c| texture_assets.get(c.image).map(|t| (c, &t.texture_view)));
+    let sun_cookie_view = cookie.map_or(&fallback_texture.d2.texture_view, |c| c.1);
+
     let environment_map_light = prepare_environment_map_light(
         &extracted_environment_map_light,
+        cookie.map(|c| *c.0),
         &texture_assets,
         &fallback_texture,
         &mut bindings.environment_map_light_buffer,
@@ -335,7 +356,7 @@ pub fn prepare_raytracing_scene_bind_group(
         &render_queue,
     );
 
-    if bindings.take_bind_group_invalidation(dfg_view, dfg_sampler, environment_map_light) {
+    if bindings.take_bind_group_invalidation(dfg_view, dfg_sampler, environment_map_light, sun_cookie_view) {
         bindings.bind_groups.cached = [None, None];
     }
 
@@ -348,6 +369,7 @@ pub fn prepare_raytracing_scene_bind_group(
         dfg_view,
         dfg_sampler,
         environment_map_light,
+        sun_cookie_view,
     ));
 }
 
@@ -355,10 +377,15 @@ pub fn prepare_raytracing_scene_bind_group(
 pub struct GpuEnvironmentMapLight {
     pub light_from_world: Mat3,
     pub intensity: f32,
+    /// The sun's cookie (place-99): world to its local frame, whether there is one, and whether it tiles.
+    pub cookie_from_world: Mat4,
+    pub cookie_present: u32,
+    pub cookie_tiled: u32,
 }
 
 fn prepare_environment_map_light<'a>(
     extracted_environment_map_light: &ExtractedEnvironmentMapLight,
+    cookie: Option<SolariSunCookie>,
     texture_assets: &'a RenderAssets<GpuImage>,
     fallback_texture: &'a FallbackImage,
     buffer: &mut StorageBuffer<GpuEnvironmentMapLight>,
@@ -386,6 +413,12 @@ fn prepare_environment_map_light<'a>(
         ),
     };
 
+    let mut uniform = uniform;
+    if let Some(cookie) = cookie {
+        uniform.cookie_from_world = cookie.local_from_world;
+        uniform.cookie_present = 1;
+        uniform.cookie_tiled = cookie.tiled as u32;
+    }
     buffer.set(uniform);
     buffer.write_buffer(render_device, render_queue);
     texture

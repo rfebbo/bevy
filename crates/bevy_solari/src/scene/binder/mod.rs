@@ -91,6 +91,8 @@ impl FromWorld for RaytracingSceneBindings {
                     texture_cube(TextureSampleType::Float { filterable: true }),
                     sampler(SamplerBindingType::Filtering),
                     storage_buffer_read_only_sized(false, None),
+                    // place-99: the sun's cookie (`SolariSunCookie`), or the fallback.
+                    texture_2d(TextureSampleType::Float { filterable: true }),
                 ),
             ),
         );

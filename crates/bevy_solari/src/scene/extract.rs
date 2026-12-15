@@ -167,6 +167,35 @@ pub struct ExtractedEnvironmentMapLight {
     pub rotation: Quat,
 }
 
+/// **The sun's cookie, in the render world** (place-99): the first directional light's
+/// [`bevy_light::DirectionalLightTexture`], which the raster lights by (clustered decals) and the tracer ignored. Its
+/// red channel scales what reaches a point from the directional lights, as the raster's does: cloud shadows.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct SolariSunCookie {
+    pub image: AssetId<Image>,
+    pub local_from_world: bevy_math::Mat4,
+    pub tiled: bool,
+}
+
+pub fn extract_sun_cookie(
+    cookies: Extract<
+        Query<
+            (&bevy_light::DirectionalLightTexture, &GlobalTransform),
+            With<bevy_light::DirectionalLight>,
+        >,
+    >,
+    mut commands: Commands,
+) {
+    match cookies.iter().next() {
+        Some((cookie, transform)) => commands.insert_resource(SolariSunCookie {
+            image: cookie.image.id(),
+            local_from_world: transform.affine().inverse().into(),
+            tiled: cookie.tiled,
+        }),
+        None => commands.remove_resource::<SolariSunCookie>(),
+    }
+}
+
 /// Finds the environment map light to use for the raytraced scene, if any.
 pub fn extract_raytracing_environment_map_light(
     cameras: Extract<
