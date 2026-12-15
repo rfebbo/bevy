@@ -13,7 +13,8 @@ import package::{
 };
 
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::ssao::utils::ssao_multibounce;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::ssao::utils::{ssao_multibounce, specular_occlusion_cones};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::render::view_transformations::direction_view_to_world;
 
 struct FullscreenVertexOutput {
     @builtin(position)
@@ -64,7 +65,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
         let ssao_tex_pos = vec2<i32>(in.position.xy - view.viewport.xy);
-        let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
+        let ao_sample = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i);
+        let ssao = ao_sample.r;
         let ssao_multibounce = ssao_multibounce(ssao, pbr_input.material.base_color.rgb);
         pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, ssao_multibounce);
 
@@ -72,9 +74,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001); 
         var perceptual_roughness: f32 = pbr_input.material.perceptual_roughness;
         let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-        // Use SSAO to estimate the specular occlusion.
-        // Lagarde and Rousiers 2014, "Moving Frostbite to Physically Based Rendering"
-        pbr_input.specular_occlusion =  saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
+        // place-99: from the bent normal instead (`ssao::utils::specular_occlusion_cones`).
+        let bent_world = direction_view_to_world(ao_sample.gba);
+        let bent_normal = select(pbr_input.N, normalize(bent_world), dot(bent_world, bent_world) > 1e-6);
+        pbr_input.specular_occlusion = specular_occlusion_cones(ssao, bent_normal, reflect(-pbr_input.V, pbr_input.N), roughness);
 }
 
         output_color = pbr_functions::apply_pbr_lighting(pbr_input);

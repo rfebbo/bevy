@@ -39,6 +39,12 @@ use bevy_utils::prelude::default;
 use core::mem;
 use tracing::{error, warn};
 
+/// **place-99: the ambient occlusion texture carries the bent normal too**: visibility in `r` (as before, so every
+/// reader of `.r` is unchanged) and the mean unoccluded direction, cosine-weighted, in view space, in `gba` — what
+/// specular occlusion is worked out from (`pbr_fragment`, `deferred_lighting`: the visibility cone about the bent
+/// normal against the reflection's cone).
+pub const AO_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
 /// Plugin for screen space ambient occlusion.
 pub struct ScreenSpaceAmbientOcclusionPlugin;
 
@@ -384,7 +390,8 @@ impl FromWorld for SsaoPipelines {
                     texture_2d(TextureSampleType::Float { filterable: true }),
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Uint),
-                    texture_storage_2d(depth_format, StorageTextureAccess::WriteOnly),
+                    // place-99: visibility in `r`, the bent normal (view space) in `gba`.
+                    texture_storage_2d(AO_FORMAT, StorageTextureAccess::WriteOnly),
                     texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::WriteOnly),
                     uniform_buffer::<GlobalsUniform>(false),
                     uniform_buffer::<SsaoSettingsUniform>(false),
@@ -399,7 +406,7 @@ impl FromWorld for SsaoPipelines {
                 (
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Uint),
-                    texture_storage_2d(depth_format, StorageTextureAccess::WriteOnly),
+                    texture_storage_2d(AO_FORMAT, StorageTextureAccess::WriteOnly),
                 ),
             ),
         );
@@ -565,7 +572,7 @@ fn prepare_ssao_textures(
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: pipelines.depth_format,
+                format: AO_FORMAT,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
@@ -579,7 +586,7 @@ fn prepare_ssao_textures(
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: pipelines.depth_format,
+                format: AO_FORMAT,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
