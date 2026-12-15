@@ -38,7 +38,11 @@ pub struct GpuMaterial {
     perceptual_roughness: f32,
     emissive: Vec3,
     metallic: f32,
-    _padding: Vec3,
+    /// Only read for an alpha-tested mesh (`Mesh::raytracing_alpha_tested`) (place-99).
+    alpha_cutoff: f32,
+    /// The fraction of rays an alpha-tested surface lets through where it is solid.
+    diffuse_transmission: f32,
+    _padding: f32,
     reflectance: f32,
 }
 
@@ -203,7 +207,12 @@ impl AssetState {
                 emissive,
                 metallic: material.metallic.clamp(0.0, 1.0),
                 reflectance: material.reflectance,
-                _padding: Vec3::ZERO,
+                alpha_cutoff: match material.alpha_mode {
+                    bevy_material::AlphaMode::Mask(cutoff) => cutoff,
+                    _ => 0.0,
+                },
+                diffuse_transmission: material.diffuse_transmission,
+                _padding: 0.0,
             },
         );
 
