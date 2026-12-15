@@ -405,6 +405,7 @@ fn prepare_environment_map_light<'a>(
                     extracted_environment_map_light.rotation.inverse(),
                 ),
                 intensity: extracted_environment_map_light.intensity,
+                ..Default::default()
             },
         ),
         None => (
