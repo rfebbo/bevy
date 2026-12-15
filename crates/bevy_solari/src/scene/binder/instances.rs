@@ -86,6 +86,8 @@ pub struct InstanceState {
     pub geometry_ids: AtomicSparseBufferVec<GpuInstanceGeometryIds>,
     pub material_ids: AtomicSparseBufferVec<u32>,
     pub blas_refs: AtomicSparseBufferVec<GpuBlasRef>,
+    /// Each slot's TLAS instance mask (place-99: `RaytracingNoSunShadow`), read by the instance setup.
+    pub masks: AtomicSparseBufferVec<u32>,
     pub slots: IndexAllocator,
     records: EntityHashMap<Instance>,
     pub live_count: u32,
@@ -104,6 +106,7 @@ impl InstanceState {
             geometry_ids: storage_buffer("solari_geometry_ids"),
             material_ids: storage_buffer("solari_material_ids"),
             blas_refs: storage_buffer("solari_blas_refs"),
+            masks: storage_buffer("solari_instance_masks"),
             slots: IndexAllocator::new(),
             records: EntityHashMap::default(),
             live_count: 0,
@@ -118,11 +121,12 @@ impl InstanceState {
     /// Only the `wgpu-core` TLAS build path needs this, to fill in the instance descriptors that
     /// the raw path sets up on the GPU. Slots with a null acceleration structure reference are not
     /// currently drawable, and are left out.
-    pub fn drawable(&self) -> impl Iterator<Item = (u32, AssetId<Mesh>, [f32; 12])> + '_ {
+    pub fn drawable(&self) -> impl Iterator<Item = (u32, AssetId<Mesh>, [f32; 12], u8)> + '_ {
         self.records.values().filter_map(|instance| {
             let slot = instance.slot;
-            (self.blas_refs.get(slot) != GpuBlasRef::NONE)
-                .then(|| (slot, instance.mesh, self.transforms.get(slot).rows()))
+            (self.blas_refs.get(slot) != GpuBlasRef::NONE).then(|| {
+                (slot, instance.mesh, self.transforms.get(slot).rows(), self.masks.get(slot) as u8)
+            })
         })
     }
 
@@ -139,6 +143,7 @@ pub type InstanceQueryData<'w> = (
     &'w MeshMaterial3d<StandardMaterial>,
     &'w GlobalTransform,
     &'w PreviousGlobalTransform,
+    Option<&'w crate::scene::extract::RaytracingInstanceMask>,
 );
 
 pub type ChangedInstanceFilter = (
@@ -231,6 +236,7 @@ impl InstanceState {
         self.transforms.grow(len);
         self.previous_frame_transforms.grow(len);
         self.blas_refs.grow(len);
+        self.masks.grow(len);
     }
 
     fn refresh_instance(
@@ -238,7 +244,7 @@ impl InstanceState {
         inputs: &InstanceInputs,
         lights: &mut LightState,
         entity: Entity,
-        (mesh, material, transform, previous_frame_transform): InstanceQueryData,
+        (mesh, material, transform, previous_frame_transform, mask): InstanceQueryData,
     ) {
         let mesh_id = mesh.id();
         let material_id = material.id();
@@ -262,6 +268,7 @@ impl InstanceState {
             None => self.slots.allocate(),
         };
         self.reserve_slot(slot);
+        self.masks.set_if_changed(slot, mask.map_or(0xFF, |m| m.0 as u32));
 
         // Seed only once. Later refreshes must not overwrite transforms written by extraction.
         if previous.is_none() {

@@ -424,6 +424,9 @@ fn prepare_sparse_uploads(
         instances
             .blas_refs
             .prepare_to_populate_buffers(device, cache, jobs, groups, pipelines);
+        instances
+            .masks
+            .prepare_to_populate_buffers(device, cache, jobs, groups, pipelines);
     }
 
     let lights = &mut bindings.lights;

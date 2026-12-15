@@ -1,7 +1,7 @@
 import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u};
 import bevy_render::maths::{PI_2, orthonormalize};
-import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, LIGHT_SOURCE_KIND_DIRECTIONAL, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::bindings::{trace_ray, trace_ray_previous_frame, trace_ray_masked, trace_ray_previous_frame_masked, RAY_NO_CULL, RAY_MASK_SUN_SHADOW, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, LIGHT_SOURCE_KIND_DIRECTIONAL, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
 
 enable wgpu_ray_query;
 
@@ -224,6 +224,11 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     return LightContribution(radiance, resolved_light_sample.inverse_pdf, inverse_solid_angle_pdf, wi, resolved_light_sample.world_position.w == 1.0);
 }
 
+// How far from its emitter a stand-in reaches (m): a spot's tube is at most this long, ahead of its disc (place-99). It was
+// 2.5 m, and a lamp's tube floating within that of another light (a torch held over a work lamp) still threw a black
+// cylinder of shadow from it; place-99's tubes are at most 0.49 m (`raytrace::traced_lamps`).
+const STAND_IN_REACH = 0.5f;
+
 fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
     var ray_direction = point.xyz;
     var ray_t_max = RAY_T_MAX;
@@ -237,8 +242,21 @@ fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
 
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
-    let ray_hit = trace_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
-    return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    // Toward a directional light (w = 0), past what casts no sun shadow (place-99: `RaytracingNoSunShadow`).
+    if point.w == 0.0 {
+        let ray_hit = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    }
+    // Toward an emissive surface: a stand-in shades only the light it stands beside (place-99). Its beam-shaping tube
+    // is within `STAND_IN_REACH` of its own emitter, so the ray meets stand-ins only over its last stretch; before that,
+    // only what casts sun shadows (everything else). One lamp's tube no longer shadows another lamp's light.
+    let split = max(ray_t_max - STAND_IN_REACH, RAY_T_MIN);
+    if split > RAY_T_MIN {
+        let far = trace_ray_masked(ray_origin, ray_direction, RAY_T_MIN, split, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        if far.kind != RAY_QUERY_INTERSECTION_NONE { return 0.0; }
+    }
+    let near = trace_ray_masked(ray_origin, ray_direction, split, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_NO_CULL);
+    return f32(near.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 
 fn trace_visibility_previous_frame(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
@@ -254,8 +272,21 @@ fn trace_visibility_previous_frame(ray_origin: vec3<f32>, point: vec4<f32>) -> f
 
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
-    let ray_hit = trace_ray_previous_frame(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
-    return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    // Toward a directional light (w = 0), past what casts no sun shadow (place-99: `RaytracingNoSunShadow`).
+    if point.w == 0.0 {
+        let ray_hit = trace_ray_previous_frame_masked(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
+    }
+    // Toward an emissive surface: a stand-in shades only the light it stands beside (place-99). Its beam-shaping tube
+    // is within `STAND_IN_REACH` of its own emitter, so the ray meets stand-ins only over its last stretch; before that,
+    // only what casts sun shadows (everything else). One lamp's tube no longer shadows another lamp's light.
+    let split = max(ray_t_max - STAND_IN_REACH, RAY_T_MIN);
+    if split > RAY_T_MIN {
+        let far = trace_ray_previous_frame_masked(ray_origin, ray_direction, RAY_T_MIN, split, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SUN_SHADOW);
+        if far.kind != RAY_QUERY_INTERSECTION_NONE { return 0.0; }
+    }
+    let near = trace_ray_previous_frame_masked(ray_origin, ray_direction, split, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_NO_CULL);
+    return f32(near.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 
 /// https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec22%3A297

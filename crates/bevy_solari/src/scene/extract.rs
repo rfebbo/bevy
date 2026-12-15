@@ -1,4 +1,8 @@
-use super::{RaytracingMesh3d, RaytracingSceneBindings};
+use super::{RaytracingMesh3d, RaytracingNoSunShadow, RaytracingSceneBindings, RAY_MASK_SUN_SHADOW};
+
+/// An instance's mask in the TLAS, in the render world (place-99): see [`RaytracingNoSunShadow`].
+#[derive(bevy_ecs::component::Component, Clone, Copy, Debug)]
+pub struct RaytracingInstanceMask(pub u8);
 use bevy_asset::{AssetEvent, AssetId, Assets, Handle};
 use bevy_camera::Camera;
 use bevy_ecs::{
@@ -28,6 +32,7 @@ pub fn extract_raytracing_scene_structural(
                 &MeshMaterial3d<StandardMaterial>,
                 &GlobalTransform,
                 Option<&PreviousGlobalTransform>,
+                bevy_ecs::query::Has<RaytracingNoSunShadow>,
             ),
             Added<RaytracingMesh3d>,
         >,
@@ -43,8 +48,10 @@ pub fn extract_raytracing_scene_structural(
         }
     }
 
-    for (render_entity, mesh, material, transform, previous_frame_transform) in &new_instances {
+    for (render_entity, mesh, material, transform, previous_frame_transform, no_sun_shadow) in &new_instances {
+        let mask = RaytracingInstanceMask(if no_sun_shadow { 0xFF & !RAY_MASK_SUN_SHADOW } else { 0xFF });
         commands.entity(render_entity).insert((
+            mask,
             mesh.clone(),
             material.clone(),
             *transform,

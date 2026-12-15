@@ -1,6 +1,8 @@
 @group(0) @binding(0) var<storage, read> transforms: array<array<vec4<f32>, 3>>;
 @group(0) @binding(1) var<storage, read> blas_refs: array<vec2<u32>>;
 @group(0) @binding(2) var<storage, read_write> instances: array<TlasInstance>;
+// place-99: each slot's mask (`RaytracingNoSunShadow`).
+@group(0) @binding(3) var<storage, read> masks: array<u32>;
 
 struct TlasInstance {
     transform: array<vec4<f32>, 3>,
@@ -18,7 +20,7 @@ fn setup_tlas_instances(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     instances[slot] = TlasInstance(
         transforms[slot],
-        (slot & 0xFFFFFFu) | 0xFF000000u,
+        (slot & 0xFFFFFFu) | ((select(0xFFu, masks[slot], slot < arrayLength(&masks)) & 0xFFu) << 24u),
         0u,
         blas_refs[slot],
     );
