@@ -795,6 +795,10 @@ impl WinitAppRunnerState {
 
         if self.app.plugins_state() == PluginsState::Cleaned {
             self.app.update();
+            // The frame is extracted: pace here, before the next frame's input is read (`FramePacer`).
+            if let Some(pacer) = self.world().get_resource::<crate::FramePacer>().map(|p| p.0.clone()) {
+                pacer(self.world());
+            }
         }
     }
 
