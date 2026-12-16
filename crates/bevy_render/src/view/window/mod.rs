@@ -19,7 +19,10 @@ use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
 
+pub mod frame_gen;
 pub mod screenshot;
+
+pub use frame_gen::{FrameGenBackbuffers, FrameGenStats, FrameGeneration, GeneratedFrame};
 
 use screenshot::ScreenshotPlugin;
 
@@ -51,6 +54,9 @@ impl Plugin for WindowRenderPlugin {
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
+                .init_resource::<FrameGeneration>()
+                .init_resource::<GeneratedFrame>()
+                .init_resource::<FrameGenStats>()
                 .add_systems(ExtractSchedule, extract_windows.before(extract_cameras))
                 .add_systems(
                     Render,
@@ -256,12 +262,43 @@ pub struct SurfaceData {
 ///   [`Backends::GL`](crate::settings::Backends::GL) with the `gles` feature enabled if your
 ///   GPU/drivers support `OpenGL 4.3` / `OpenGL ES 3.0` or later.
 pub fn prepare_windows(
-    mut windows: Query<(MainEntity, &mut ExtractedWindow, Option<&SurfaceData>)>,
+    mut windows: Query<(Entity, MainEntity, &mut ExtractedWindow, Option<&SurfaceData>, Option<&mut FrameGenBackbuffers>, Has<bevy_window::PrimaryWindow>)>,
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
+    frame_gen: Res<FrameGeneration>,
+    mut commands: Commands,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
-    for (main_entity, mut window, maybe_surface_data) in &mut windows {
+    for (entity, main_entity, mut window, maybe_surface_data, back, primary) in &mut windows {
+        // place-99: **frame generation** (`frame_gen`): the primary window's cameras draw into one of two textures in
+        // turn, not the swap chain, which `frame_gen::present_generated` presents into after the in-between frame.
+        if frame_gen.enabled && primary {
+            if let Some(data) = maybe_surface_data {
+                let format = data.texture_view_format.unwrap_or(data.configuration.format);
+                let size = [window.physical_width, window.physical_height];
+                drop(window.swap_chain_texture.take());
+                match back {
+                    Some(mut b) if b.size == size && b.format == format => {
+                        b.current = 1 - b.current;
+                        b.frames += 1;
+                        window.swap_chain_texture_view = Some(b.current_view().clone());
+                    }
+                    _ => {
+                        let mut b = frame_gen::backbuffers(&render_device, format, size);
+                        b.current = 0;
+                        b.frames = 1;
+                        window.swap_chain_texture_view = Some(b.current_view().clone());
+                        commands.entity(entity).insert(b);
+                    }
+                }
+                window.swap_chain_texture_format = Some(data.configuration.format);
+                window.swap_chain_texture_view_format = Some(format);
+            }
+            continue;
+        } else if back.is_some() {
+            commands.entity(entity).remove::<FrameGenBackbuffers>();
+            window.swap_chain_texture_view = None;
+        }
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
         // `handle_uncovered_swap_chains` that triggers a DMA-fence fd leak on

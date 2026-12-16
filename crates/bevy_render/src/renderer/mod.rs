@@ -87,6 +87,7 @@ pub fn render_system(
         Res<RenderQueue>,
     )>,
     screenshot_state: &mut SystemState<SubmitScreenshotCommandsState>,
+    mut frame_gen_pacing: bevy_ecs::system::Local<crate::view::window::frame_gen::Pacing>,
 ) {
     #[cfg(feature = "trace")]
     let _span = info_span!("main_render_schedule").entered();
@@ -125,6 +126,9 @@ pub fn render_system(
                 }
             }
         }
+
+        // place-99: the windows whose frames are generated present here, the in-between frame first.
+        crate::view::window::frame_gen::present_generated(world, &mut frame_gen_pacing);
 
         #[cfg(feature = "tracing-tracy")]
         bevy_log::event!(
