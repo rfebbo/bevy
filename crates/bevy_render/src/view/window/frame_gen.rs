@@ -66,6 +66,8 @@ pub struct FrameGenStats {
     pub acquire_us: u64,
     pub present_us: u64,
     pub missed: u64,
+    /// Time the render thread has waited to hand frames to the presenter (µs), since the start.
+    pub handover_us: u64,
 }
 
 pub(super) fn backbuffers(device: &RenderDevice, format: TextureFormat, size: [u32; 2]) -> FrameGenBackbuffers {
@@ -263,6 +265,7 @@ pub struct Pacing {
     last_tick: Option<Instant>,
     interval: Option<Duration>,
     presenter: Option<Presenter>,
+    handover_us: u64,
 }
 
 /// Hands the frame-generating windows' frames to the presenter thread: the in-between frame (if the game made one), then
@@ -287,7 +290,7 @@ pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
         let blit = FrameGenBlit::new(&device);
         pacing.presenter = Some(Presenter::start(device.wgpu_device().clone(), (*queue).clone(), blit));
     }
-    let presenter = pacing.presenter.as_ref().unwrap();
+    let presenter = pacing.presenter.take().unwrap();
     let generated = world.resource_mut::<GeneratedFrame>().0.take();
     let mut windows = world.query::<(&mut ExtractedWindow, &SurfaceData, &FrameGenBackbuffers)>();
     for (mut window, data, back) in windows.iter_mut(world) {
@@ -300,7 +303,10 @@ pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
             real: (**back.current_view()).clone(),
             half,
         };
-        if presenter.jobs.send(job).is_err() {
+        let t = Instant::now();
+        let sent = presenter.jobs.send(job);
+        pacing.handover_us += t.elapsed().as_micros() as u64;
+        if sent.is_err() {
             warn!("frame generation: the presenter thread is gone");
         }
     }
@@ -313,4 +319,6 @@ pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
     stats.acquire_us = presenter.timed[0].load(Relaxed);
     stats.present_us = presenter.timed[1].load(Relaxed);
     stats.missed = presenter.timed[2].load(Relaxed);
+    stats.handover_us = pacing.handover_us;
+    pacing.presenter = Some(presenter);
 }
