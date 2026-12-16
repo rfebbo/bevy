@@ -61,6 +61,11 @@ pub struct FrameGenStats {
     pub generated: u64,
     /// The smoothed time between real frames, which the generated one is put half way across.
     pub interval: Duration,
+    /// Time the presenter thread has spent acquiring swap-chain images, and presenting them, since the start (µs), and
+    /// images it could not get.
+    pub acquire_us: u64,
+    pub present_us: u64,
+    pub missed: u64,
 }
 
 pub(super) fn backbuffers(device: &RenderDevice, format: TextureFormat, size: [u32; 2]) -> FrameGenBackbuffers {
@@ -203,6 +208,8 @@ struct Job {
 struct Presenter {
     jobs: std::sync::mpsc::SyncSender<Job>,
     shown: std::sync::Arc<(core::sync::atomic::AtomicU64, core::sync::atomic::AtomicU64)>,
+    /// Acquiring, presenting (µs), misses.
+    timed: std::sync::Arc<[core::sync::atomic::AtomicU64; 3]>,
 }
 
 impl Presenter {
@@ -210,19 +217,26 @@ impl Presenter {
         let (jobs, rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let shown = std::sync::Arc::new((core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)));
         let counts = shown.clone();
+        let timed = std::sync::Arc::new([core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)]);
+        let times = timed.clone();
         std::thread::Builder::new()
             .name("frame_gen_present".into())
             .spawn(move || {
                 use core::sync::atomic::Ordering::Relaxed;
                 let show = |blit: &mut FrameGenBlit, job: &Job, from: &wgpu::TextureView| -> bool {
                     let _held = SURFACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(frame) = acquire(&device, &job.surface, &job.config) else {
-                        warn!("frame generation: no swap-chain image to present into");
+                    let t = Instant::now();
+                    let got = acquire(&device, &job.surface, &job.config);
+                    times[0].fetch_add(t.elapsed().as_micros() as u64, Relaxed);
+                    let Some(frame) = got else {
+                        times[2].fetch_add(1, Relaxed);
                         return false;
                     };
                     let to = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(job.view_format), ..Default::default() });
+                    let t = Instant::now();
                     blit.draw(&device, &queue, from, &to, job.view_format);
                     queue.present(frame);
+                    times[1].fetch_add(t.elapsed().as_micros() as u64, Relaxed);
                     true
                 };
                 while let Ok(job) = rx.recv() {
@@ -239,7 +253,7 @@ impl Presenter {
                 }
             })
             .expect("frame generation: the presenter thread");
-        Self { jobs, shown }
+        Self { jobs, shown, timed }
     }
 }
 
@@ -296,4 +310,7 @@ pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
     stats.presented = presented;
     stats.generated = made;
     stats.interval = pacing.interval.unwrap_or_default();
+    stats.acquire_us = presenter.timed[0].load(Relaxed);
+    stats.present_us = presenter.timed[1].load(Relaxed);
+    stats.missed = presenter.timed[2].load(Relaxed);
 }
