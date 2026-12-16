@@ -167,13 +167,17 @@ impl FrameGenBlit {
     }
 }
 
+/// Held while a frame-generating surface is acquired from, presented to or configured: the presenter thread does the
+/// first two, the render thread the last (a resize), and they must not overlap.
+pub(crate) static SURFACE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Acquires the surface's next image, configuring it again if it went out of date.
-pub(super) fn acquire(device: &RenderDevice, data: &SurfaceData) -> Option<wgpu::SurfaceTexture> {
-    match data.surface.get_current_texture() {
+fn acquire(device: &wgpu::Device, surface: &wgpu::Surface<'static>, config: &wgpu::SurfaceConfiguration) -> Option<wgpu::SurfaceTexture> {
+    match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
         wgpu::CurrentSurfaceTexture::Outdated => {
-            device.configure_surface(&data.surface, &data.configuration);
-            match data.surface.get_current_texture() {
+            surface.configure(device, config);
+            match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
                 _ => None,
             }
@@ -182,18 +186,78 @@ pub(super) fn acquire(device: &RenderDevice, data: &SurfaceData) -> Option<wgpu:
     }
 }
 
-/// Pacing: when the last real frame was presented, and the smoothed interval between them.
+/// One frame's presenting, for the presenter thread: the in-between frame at once, the real one `half` after it.
+struct Job {
+    surface: std::sync::Arc<super::WgpuSurface>,
+    config: wgpu::SurfaceConfiguration,
+    view_format: TextureFormat,
+    generated: Option<wgpu::TextureView>,
+    real: wgpu::TextureView,
+    half: Duration,
+}
+
+/// **The presenter thread** (2026-12-16): the real frame is presented half a frame after the made one, and waiting for
+/// that on the render thread lengthened every frame by the wait, which lengthened the next wait (Jelly: 26 frames drawn a
+/// second where 50 were without). Here the render thread hands the two over and goes on; one job may wait in the
+/// channel, so a presenter that falls behind holds the render thread back rather than piling frames up.
+struct Presenter {
+    jobs: std::sync::mpsc::SyncSender<Job>,
+    shown: std::sync::Arc<(core::sync::atomic::AtomicU64, core::sync::atomic::AtomicU64)>,
+}
+
+impl Presenter {
+    fn start(device: wgpu::Device, queue: wgpu::Queue, mut blit: FrameGenBlit) -> Self {
+        let (jobs, rx) = std::sync::mpsc::sync_channel::<Job>(1);
+        let shown = std::sync::Arc::new((core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)));
+        let counts = shown.clone();
+        std::thread::Builder::new()
+            .name("frame_gen_present".into())
+            .spawn(move || {
+                use core::sync::atomic::Ordering::Relaxed;
+                let show = |blit: &mut FrameGenBlit, job: &Job, from: &wgpu::TextureView| -> bool {
+                    let _held = SURFACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(frame) = acquire(&device, &job.surface, &job.config) else {
+                        warn!("frame generation: no swap-chain image to present into");
+                        return false;
+                    };
+                    let to = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(job.view_format), ..Default::default() });
+                    blit.draw(&device, &queue, from, &to, job.view_format);
+                    queue.present(frame);
+                    true
+                };
+                while let Ok(job) = rx.recv() {
+                    if let Some(g) = job.generated.as_ref() {
+                        if show(&mut blit, &job, g) {
+                            counts.0.fetch_add(1, Relaxed);
+                            counts.1.fetch_add(1, Relaxed);
+                            std::thread::sleep(job.half);
+                        }
+                    }
+                    if show(&mut blit, &job, &job.real) {
+                        counts.0.fetch_add(1, Relaxed);
+                    }
+                }
+            })
+            .expect("frame generation: the presenter thread");
+        Self { jobs, shown }
+    }
+}
+
+/// Pacing: when the last real frame was handed over, the smoothed interval between them, and the presenter.
 #[derive(Default)]
 pub struct Pacing {
     last_tick: Option<Instant>,
     interval: Option<Duration>,
+    presenter: Option<Presenter>,
 }
 
-/// Presents the frame-generating windows: the in-between frame now (if the game made one), then the real frame half the
-/// smoothed interval later. Called from [`crate::renderer::render_system`] after everything is submitted.
+/// Hands the frame-generating windows' frames to the presenter thread: the in-between frame (if the game made one), then
+/// the real frame half the smoothed interval later. Called from [`crate::renderer::render_system`] after everything is
+/// submitted.
 pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
     if !world.get_resource::<FrameGeneration>().is_some_and(|f| f.enabled) {
-        *pacing = Pacing::default();
+        pacing.last_tick = None;
+        pacing.interval = None;
         return;
     }
     let now = Instant::now();
@@ -203,52 +267,33 @@ pub(crate) fn present_generated(world: &mut World, pacing: &mut Pacing) {
     }
     pacing.last_tick = Some(now);
     let half = pacing.interval.map_or(Duration::ZERO, |i| i / 2);
-
-    let generated = world.resource_mut::<GeneratedFrame>().0.take();
-    if !world.contains_resource::<FrameGenBlit>() {
-        let blit = FrameGenBlit::new(world.resource::<RenderDevice>());
-        world.insert_resource(blit);
+    if pacing.presenter.is_none() {
+        let device = world.resource::<RenderDevice>().clone();
+        let queue = world.resource::<RenderQueue>().clone();
+        let blit = FrameGenBlit::new(&device);
+        pacing.presenter = Some(Presenter::start(device.wgpu_device().clone(), (*queue).clone(), blit));
     }
-    let device = world.resource::<RenderDevice>().clone();
-    let queue = world.resource::<RenderQueue>().clone();
-    let mut blit = world.remove_resource::<FrameGenBlit>().unwrap();
-    let mut shown = (0u64, 0u64);
+    let presenter = pacing.presenter.as_ref().unwrap();
+    let generated = world.resource_mut::<GeneratedFrame>().0.take();
     let mut windows = world.query::<(&mut ExtractedWindow, &SurfaceData, &FrameGenBackbuffers)>();
     for (mut window, data, back) in windows.iter_mut(world) {
         window.needs_initial_present = false;
-        let view_format = data.texture_view_format.unwrap_or(data.configuration.format);
-        let show = |blit: &mut FrameGenBlit, from: &wgpu::TextureView| -> bool {
-            let Some(frame) = acquire(&device, data) else {
-                warn!("frame generation: no swap-chain image to present into");
-                return false;
-            };
-            let to = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
-            blit.draw(device.wgpu_device(), &queue, from, &to, view_format);
-            queue.present(frame);
-            true
+        let job = Job {
+            surface: data.surface.clone(),
+            config: data.configuration.clone(),
+            view_format: data.texture_view_format.unwrap_or(data.configuration.format),
+            generated: generated.as_ref().filter(|_| back.frames >= 2).map(|g| (**g).clone()),
+            real: (**back.current_view()).clone(),
+            half,
         };
-        let mut gen_at = None;
-        if let Some(g) = generated.as_ref() {
-            if back.frames >= 2 && show(&mut blit, g) {
-                shown.0 += 1;
-                shown.1 += 1;
-                gen_at = Some(Instant::now());
-            }
-        }
-        if let Some(t) = gen_at {
-            let due = t + half;
-            let wait = due.saturating_duration_since(Instant::now());
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
-            }
-        }
-        if show(&mut blit, back.current_view()) {
-            shown.0 += 1;
+        if presenter.jobs.send(job).is_err() {
+            warn!("frame generation: the presenter thread is gone");
         }
     }
-    world.insert_resource(blit);
+    use core::sync::atomic::Ordering::Relaxed;
+    let (presented, made) = (presenter.shown.0.load(Relaxed), presenter.shown.1.load(Relaxed));
     let mut stats = world.get_resource_or_insert_with(FrameGenStats::default);
-    stats.presented += shown.0;
-    stats.generated += shown.1;
+    stats.presented = presented;
+    stats.generated = made;
     stats.interval = pacing.interval.unwrap_or_default();
 }

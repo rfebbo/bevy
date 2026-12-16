@@ -235,7 +235,7 @@ wgpu_wrapper!(struct WgpuSurface(wgpu::Surface<'static>));
 
 #[derive(Component)]
 pub struct SurfaceData {
-    surface: WgpuSurface,
+    surface: std::sync::Arc<WgpuSurface>,
     configuration: SurfaceConfiguration,
     texture_view_format: Option<TextureFormat>,
 }
@@ -480,7 +480,7 @@ pub fn create_surfaces(
             render_device.configure_surface(&surface, &configuration);
 
             commands.entity(entity).insert(SurfaceData {
-                surface: WgpuSurface::new(surface),
+                surface: std::sync::Arc::new(WgpuSurface::new(surface)),
                 configuration,
                 texture_view_format,
             });
@@ -501,6 +501,8 @@ pub fn create_surfaces(
             data.configuration.height = window.physical_height;
             let caps = data.surface.get_capabilities(&render_adapter);
             data.configuration.present_mode = present_mode(&window, &caps);
+            // (Not while frame generation's presenter thread is acquiring from it, `frame_gen`.)
+            let _held = frame_gen::SURFACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             render_device.configure_surface(&data.surface, &data.configuration);
         }
     }
