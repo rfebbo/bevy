@@ -199,6 +199,26 @@ pub struct DirectionalLightShadowMap {
     pub size: usize,
 }
 
+/// **Far shadow cascades redrawn only every few frames** (place-99, 2026-12-18). A directional light's cascades from
+/// `from_cascade` on are each drawn once every `every` frames, staggered so they do not all fall on one frame; between, the
+/// shadow map keeps the last picture and is sampled with the projection it was drawn with. A far cascade covers hundreds
+/// of metres, and what casts into it (distant trees) hardly changes in a few frames, while drawing it is most of the
+/// shadow pass in a forest. `every` 1 (the default, or no resource) draws every cascade every frame, as Bevy does.
+#[derive(Resource, Clone, Debug, Reflect)]
+#[reflect(Resource, Debug, Default, Clone)]
+pub struct ShadowCascadeRefresh {
+    /// The first cascade drawn less often (0 the nearest).
+    pub from_cascade: usize,
+    /// Every how many frames each of those is drawn.
+    pub every: u32,
+}
+
+impl Default for ShadowCascadeRefresh {
+    fn default() -> Self {
+        Self { from_cascade: 2, every: 1 }
+    }
+}
+
 impl Default for DirectionalLightShadowMap {
     fn default() -> Self {
         Self { size: 2048 }

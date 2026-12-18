@@ -58,7 +58,7 @@ pub use spot_light::{
 };
 mod directional_light;
 pub use directional_light::{
-    update_directional_light_frusta, DirectionalLight, DirectionalLightShadowMap,
+    update_directional_light_frusta, DirectionalLight, DirectionalLightShadowMap, ShadowCascadeRefresh,
     DirectionalLightTexture, SunDisk,
 };
 mod rect_light;

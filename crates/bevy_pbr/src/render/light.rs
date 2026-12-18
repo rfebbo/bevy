@@ -333,7 +333,10 @@ pub fn extract_ambient_light(
 pub fn extract_lights(
     mut commands: Commands,
     point_light_shadow_map: Extract<Res<PointLightShadowMap>>,
-    directional_light_shadow_map: Extract<Res<DirectionalLightShadowMap>>,
+    (directional_light_shadow_map, cascade_refresh): (
+        Extract<Res<DirectionalLightShadowMap>>,
+        Extract<Option<Res<bevy_light::ShadowCascadeRefresh>>>,
+    ),
     point_lights: Extract<
         Query<
             (
@@ -454,6 +457,11 @@ pub fn extract_lights(
     }
     if directional_light_shadow_map.is_changed() {
         commands.insert_resource(directional_light_shadow_map.clone());
+    }
+    match cascade_refresh.as_ref() {
+        Some(r) if r.is_changed() => commands.insert_resource((**r).clone()),
+        None => commands.remove_resource::<bevy_light::ShadowCascadeRefresh>(),
+        _ => {}
     }
 
     // This is the point light shadow map texel size for one face of the cube as a distance of 1.0
@@ -1124,7 +1132,15 @@ pub fn prepare_lights(
         ResMut<LightKeyCache>,
         ResMut<SpecializedShadowMaterialPipelineCache>,
     ),
+    (cascade_refresh, mut cascades_kept): (Option<Res<bevy_light::ShadowCascadeRefresh>>, Local<CascadesKept>),
 ) {
+    // (place-99: far cascades drawn every few frames, `ShadowCascadeRefresh`.)
+    cascades_kept.frame = cascades_kept.frame.wrapping_add(1);
+    if cascades_kept.frame % 600 == 0 {
+        let frame = cascades_kept.frame;
+        cascades_kept.kept.retain(|_, k| frame.wrapping_sub(k.seen) < 600);
+    }
+    let (refresh_from, refresh_every) = cascade_refresh.as_ref().map_or((usize::MAX, 1), |r| (r.from_cascade, r.every.max(1)));
     let views_iter = views.iter();
     let views_count = views_iter.len();
     let Some(mut view_gpu_lights_writer) =
@@ -1955,12 +1971,36 @@ pub fn prepare_lights(
             for (cascade_index, (((cascade, frustum), bound), view_light_entity)) in
                 iter.zip(light_view_entities.iter().copied()).enumerate()
             {
+                // **Drawn this frame, or the last picture kept** (place-99). A far cascade is drawn on its turn (staggered by
+                // its index), and whenever the shadow map is a new texture, the layer it lands in moved, or it was never
+                // drawn; between, the shader samples the picture with the projection it was drawn with.
+                let key = (*light_entity, entity, cascade_index);
+                let layer = directional_depth_texture_array_index;
+                let texture = directional_light_depth_texture.texture.id();
+                let frame = cascades_kept.frame;
+                let draw = cascade_index < refresh_from
+                    || refresh_every <= 1
+                    || (frame.wrapping_add(cascade_index as u32 * (refresh_every / 2).max(1))) % refresh_every == 0
+                    || cascades_kept.kept.get(&key).is_none_or(|k| k.texture != texture || k.layer != layer || k.size != directional_light_shadow_map.size);
+                let (clip_from_world, texel_size) = if draw {
+                    cascades_kept.kept.insert(key, KeptCascade { clip_from_world: cascade.clip_from_world, texel_size: cascade.texel_size, texture, layer, size: directional_light_shadow_map.size, seen: frame });
+                    (cascade.clip_from_world, cascade.texel_size)
+                } else {
+                    let k = cascades_kept.kept.get_mut(&key).unwrap();
+                    k.seen = frame;
+                    (k.clip_from_world, k.texel_size)
+                };
                 gpu_lights.directional_lights[light_index].cascades[cascade_index] =
                     GpuDirectionalCascade {
-                        clip_from_world: cascade.clip_from_world,
-                        texel_size: cascade.texel_size,
+                        clip_from_world,
+                        texel_size,
                         far_bound: *bound,
                     };
+                if draw {
+                    commands.entity(view_light_entity).remove::<KeptShadowView>();
+                } else {
+                    commands.entity(view_light_entity).insert(KeptShadowView);
+                }
 
                 let depth_texture_view =
                     directional_light_depth_texture
@@ -2948,6 +2988,29 @@ pub fn shared_shadow_pass<const IS_LATE: bool>(
     );
 }
 
+/// **A shadow cascade not drawn this frame** (place-99, `ShadowCascadeRefresh`): its layer of the shadow map keeps the
+/// picture last drawn into it.
+#[derive(Component)]
+pub struct KeptShadowView;
+
+/// A far cascade as it was last drawn: the projection the shader samples it with, the texture and layer it is in, and
+/// the frame it was last asked for (place-99).
+struct KeptCascade {
+    clip_from_world: Mat4,
+    texel_size: f32,
+    texture: bevy_render::render_resource::TextureId,
+    layer: u32,
+    size: usize,
+    seen: u32,
+}
+
+/// Each far cascade as last drawn, by light, view and index; and the frame count (place-99).
+#[derive(Default)]
+pub struct CascadesKept {
+    frame: u32,
+    kept: HashMap<(Entity, Entity, usize), KeptCascade>,
+}
+
 /// Renders the shadow maps that are associated with a specific view.
 ///
 /// At present, these consist of the directional light shadows.
@@ -2988,6 +3051,10 @@ pub fn per_view_shadow_pass<const IS_LATE: bool>(
         else {
             continue;
         };
+        // (place-99: a far cascade's last picture kept this frame, `ShadowCascadeRefresh`.)
+        if world.get::<KeptShadowView>(view_light_entity).is_some() {
+            continue;
+        }
 
         // Make sure to build indirect parameters here, as the normal
         // `*_prepass_build_indirect_parameters` functions only run for root
