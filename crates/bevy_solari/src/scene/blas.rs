@@ -41,6 +41,26 @@ pub struct BlasManager {
     /// retirements since the last build, and every batch ahead of it has one more build to wait
     /// out.
     pending_deletions: VecDeque<Vec<Blas>>,
+    /// place-99: each traced mesh's vertex layout ([`TracedLayout`]).
+    layouts: HashMap<AssetId<Mesh>, TracedLayout>,
+}
+
+/// **How a mesh's vertices lie in its slab, for the tracer** (place-99, 2026-12-18): its stride in 4-byte words, and the
+/// word each of its uv, tangent and colour starts at (0: it has none). Bevy lays a vertex out by attribute id, position
+/// first and normal after it; the rest are wherever their ids put them. Until then only a mesh of exactly position,
+/// normal, uv and tangent was traced, and `place-99` traced a copy of every other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TracedLayout {
+    pub stride_words: u32,
+    pub uv_word: u32,
+    pub tangent_word: u32,
+    pub color_word: u32,
+}
+
+impl Default for TracedLayout {
+    fn default() -> Self {
+        Self { stride_words: 12, uv_word: 6, tangent_word: 8, color_word: 0 }
+    }
 }
 
 impl BlasManager {
@@ -50,6 +70,10 @@ impl BlasManager {
 
     pub fn device_address(&self, mesh: &AssetId<Mesh>) -> Option<u64> {
         self.blas.get(mesh)?.handle()
+    }
+
+    pub fn layout(&self, mesh: &AssetId<Mesh>) -> Option<TracedLayout> {
+        self.layouts.get(mesh).copied()
     }
 
     pub fn changed_meshes(&self) -> &[AssetId<Mesh>] {
@@ -72,6 +96,7 @@ impl BlasManager {
 
     fn remove(&mut self, mesh: AssetId<Mesh>) {
         self.changed.push(mesh);
+        self.layouts.remove(&mesh);
 
         if let Some(removed) = self.blas.remove(&mesh) {
             self.retire(removed);
@@ -116,8 +141,8 @@ pub fn prepare_raytracing_blas(
     let blas_resources = extracted_meshes
         .extracted
         .iter()
-        .filter(|(_, mesh)| is_mesh_raytracing_compatible(mesh))
-        .map(|(asset_id, mesh)| {
+        .filter_map(|(asset_id, mesh)| traced_layout(mesh).map(|layout| (asset_id, mesh, layout)))
+        .map(|(asset_id, mesh, layout)| {
             let vertex_slice = mesh_allocator.mesh_vertex_slice(asset_id).unwrap();
             let index_slice = mesh_allocator.mesh_index_slice(asset_id).unwrap();
 
@@ -130,6 +155,7 @@ pub fn prepare_raytracing_blas(
             );
 
             blas_manager.insert(*asset_id, blas);
+            blas_manager.layouts.insert(*asset_id, layout);
             let generation = {
                 let g = blas_manager.generation.entry(*asset_id).or_insert(0);
                 *g = g.wrapping_add(1);
@@ -139,19 +165,19 @@ pub fn prepare_raytracing_blas(
                 .compaction_queue
                 .push_back((*asset_id, blas_size.vertex_count, false, generation));
 
-            (*asset_id, vertex_slice, index_slice, blas_size)
+            (*asset_id, vertex_slice, index_slice, blas_size, layout)
         })
         .collect::<Vec<_>>();
 
     // Build geometry into each BLAS
     let build_entries = blas_resources
         .iter()
-        .map(|(asset_id, vertex_slice, index_slice, blas_size)| {
+        .map(|(asset_id, vertex_slice, index_slice, blas_size, layout)| {
             let geometry = BlasTriangleGeometry {
                 size: blas_size,
                 vertex_buffer: vertex_slice.buffer,
                 first_vertex: vertex_slice.range.start,
-                vertex_stride: 48,
+                vertex_stride: layout.stride_words as u64 * 4,
                 index_buffer: Some(index_slice.buffer),
                 first_index: Some(index_slice.range.start),
                 transform_buffer: None,
@@ -274,17 +300,42 @@ fn allocate_blas(
     (blas, blas_size)
 }
 
-fn is_mesh_raytracing_compatible(mesh: &Mesh) -> bool {
+/// **The layout a mesh is traced with, if it can be** (place-99: [`TracedLayout`]): a triangle list with 32-bit indices,
+/// its position and normal 32-bit floats and first, and its uv, tangent and colour, where it has them, 32-bit floats too;
+/// whatever else it carries only widens the stride.
+pub fn traced_layout(mesh: &Mesh) -> Option<TracedLayout> {
     let triangle_list = mesh.primitive_topology() == PrimitiveTopology::TriangleList;
-    let vertex_attributes = mesh
-        .attributes()
-        .map(|(attribute, _)| (attribute.id, attribute.format))
-        .eq([
-            (Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_POSITION.format),
-            (Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_NORMAL.format),
-            (Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_UV_0.format),
-            (Mesh::ATTRIBUTE_TANGENT.id, Mesh::ATTRIBUTE_TANGENT.format),
-        ]);
     let indexed_32 = matches!(mesh.indices(), Some(Indices::U32(..)));
-    mesh.enable_raytracing && triangle_list && vertex_attributes && indexed_32
+    if !(mesh.enable_raytracing && triangle_list && indexed_32) {
+        return None;
+    }
+    let attributes: Vec<_> = mesh.attributes().map(|(attribute, _)| (attribute.id, attribute.format)).collect();
+    let lead = [(Mesh::ATTRIBUTE_POSITION.id, VertexFormat::Float32x3), (Mesh::ATTRIBUTE_NORMAL.id, VertexFormat::Float32x3)];
+    if attributes.len() < 2 || attributes[..2] != lead {
+        return None;
+    }
+    let mut layout = TracedLayout { stride_words: 0, uv_word: 0, tangent_word: 0, color_word: 0 };
+    let mut bytes = 24u64;
+    for &(id, format) in &attributes[2..] {
+        let word = (bytes / 4) as u32;
+        let want = if id == Mesh::ATTRIBUTE_UV_0.id {
+            layout.uv_word = word;
+            Some(VertexFormat::Float32x2)
+        } else if id == Mesh::ATTRIBUTE_TANGENT.id {
+            layout.tangent_word = word;
+            Some(VertexFormat::Float32x4)
+        } else if id == Mesh::ATTRIBUTE_COLOR.id {
+            layout.color_word = word;
+            Some(VertexFormat::Float32x4)
+        } else {
+            None
+        };
+        // A packed uv, tangent or colour is not read: the mesh is not traced as it is.
+        if want.is_some_and(|w| w != format) {
+            return None;
+        }
+        bytes += format.size();
+    }
+    layout.stride_words = (bytes / 4) as u32;
+    (bytes % 4 == 0).then_some(layout)
 }

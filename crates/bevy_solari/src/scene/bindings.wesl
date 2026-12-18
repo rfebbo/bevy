@@ -10,9 +10,17 @@ struct InstanceGeometryIds {
     index_buffer_id: u32,
     index_buffer_offset: u32,
     triangle_count: u32,
+    // place-99: the slab's vertex in 4-byte words, and where its uv, tangent and colour start (0: none); position and
+    // normal lead.
+    vertex_stride_words: u32,
+    uv_word: u32,
+    tangent_word: u32,
+    color_word: u32,
 }
 
-struct VertexBuffer { vertices: array<PackedVertex> }
+// place-99: read as words, so a mesh with more than the four standard attributes (a vertex colour after its tangent) is
+// traced as it is drawn, not through a copy in the standard layout.
+struct VertexBuffer { vertices: array<f32> }
 
 struct IndexBuffer { indices: array<u32> }
 
@@ -27,6 +35,7 @@ struct Vertex {
     normal: vec3<f32>,
     uv: vec2<f32>,
     tangent: vec4<f32>,
+    color: vec4<f32>,
 }
 
 fn unpack_vertex(packed: PackedVertex) -> Vertex {
@@ -35,6 +44,7 @@ fn unpack_vertex(packed: PackedVertex) -> Vertex {
     vertex.normal = vec3(packed.a.w, packed.b.xy);
     vertex.uv = packed.b.zw;
     vertex.tangent = packed.tangent;
+    vertex.color = vec4(1.0);
     return vertex;
 }
 
@@ -247,16 +257,40 @@ fn resolve_ray_hit_full(ray_hit: RayIntersection) -> ResolvedRayHitFull {
 
 fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
     let index_buffer = &index_buffers[instance_geometry_ids.index_buffer_id].indices;
-    let vertex_buffer = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
-
     let indices_i = (triangle_id * 3u) + vec3(0u, 1u, 2u) + instance_geometry_ids.index_buffer_offset;
     let indices = vec3((*index_buffer)[indices_i.x], (*index_buffer)[indices_i.y], (*index_buffer)[indices_i.z]) + instance_geometry_ids.vertex_buffer_offset;
 
     return array<Vertex, 3>(
-        unpack_vertex((*vertex_buffer)[indices.x]),
-        unpack_vertex((*vertex_buffer)[indices.y]),
-        unpack_vertex((*vertex_buffer)[indices.z])
+        load_vertex(instance_geometry_ids, indices.x),
+        load_vertex(instance_geometry_ids, indices.y),
+        load_vertex(instance_geometry_ids, indices.z)
     );
+}
+
+// place-99: one vertex of a slab, by words: position and normal, and the uv, tangent and colour it has (a missing uv is
+// zero, a missing tangent along x, a missing colour white).
+fn load_vertex(ids: InstanceGeometryIds, index: u32) -> Vertex {
+    let vertex_buffer = &vertex_buffers[ids.vertex_buffer_id].vertices;
+    let at = index * ids.vertex_stride_words;
+    var vertex: Vertex;
+    vertex.position = vec3((*vertex_buffer)[at], (*vertex_buffer)[at + 1u], (*vertex_buffer)[at + 2u]);
+    vertex.normal = vec3((*vertex_buffer)[at + 3u], (*vertex_buffer)[at + 4u], (*vertex_buffer)[at + 5u]);
+    vertex.uv = vec2(0.0);
+    if ids.uv_word != 0u {
+        let u = at + ids.uv_word;
+        vertex.uv = vec2((*vertex_buffer)[u], (*vertex_buffer)[u + 1u]);
+    }
+    vertex.tangent = vec4(1.0, 0.0, 0.0, 1.0);
+    if ids.tangent_word != 0u {
+        let t = at + ids.tangent_word;
+        vertex.tangent = vec4((*vertex_buffer)[t], (*vertex_buffer)[t + 1u], (*vertex_buffer)[t + 2u], (*vertex_buffer)[t + 3u]);
+    }
+    vertex.color = vec4(1.0);
+    if ids.color_word != 0u {
+        let c = at + ids.color_word;
+        vertex.color = vec4((*vertex_buffer)[c], (*vertex_buffer)[c + 1u], (*vertex_buffer)[c + 2u], (*vertex_buffer)[c + 3u]);
+    }
+    return vertex;
 }
 
 fn transform_positions(transform: mat4x4<f32>, vertices: array<Vertex, 3>) -> array<vec3<f32>, 3> {
@@ -312,7 +346,14 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     let triangle_edge1 = world_vertices[0] - world_vertices[2];
     let triangle_area = length(cross(triangle_edge0, triangle_edge1)) / 2.0;
 
-    let resolved_material = resolve_material(material, uv);
+    var resolved_material = resolve_material(material, uv);
+    // place-99: the vertex colour multiplies the base colour, as the drawn PBR does.
+    let tint = mat3x4(vertices[0].color, vertices[1].color, vertices[2].color) * barycentrics;
+    // Held under 0.9 a channel where a colour tints it: a surface giving back more light than it takes feeds Solari's world
+    // cache until everything is white (place-99's `ALBEDO_MAX`).
+    if instance_geometry_ids.color_word != 0u {
+        resolved_material.base_color = min(resolved_material.base_color * tint.rgb, vec3(0.9));
+    }
 
     return ResolvedRayHitFull(
         world_position,

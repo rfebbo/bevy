@@ -35,6 +35,12 @@ pub struct GpuInstanceGeometryIds {
     index_buffer_id: u32,
     index_buffer_offset: u32,
     triangle_count: u32,
+    /// place-99: the slab's vertex stride in 4-byte words, and the word its colour starts at (0: none). See
+    /// `blas::TracedLayout`.
+    vertex_stride_words: u32,
+    uv_word: u32,
+    tangent_word: u32,
+    color_word: u32,
 }
 
 /// A world-from-local affine transform, stored transposed as three rows.
@@ -335,6 +341,7 @@ impl InstanceState {
         self.release_buffers(previous_buffers);
 
         let triangle_count = (index_slice.range.len() / 3) as u32;
+        let layout = inputs.blas_manager.layout(&instance.mesh).unwrap_or_default();
         self.geometry_ids.grow_and_set(
             slot,
             GpuInstanceGeometryIds {
@@ -343,6 +350,10 @@ impl InstanceState {
                 index_buffer_id,
                 index_buffer_offset: index_slice.range.start,
                 triangle_count,
+                vertex_stride_words: layout.stride_words,
+                uv_word: layout.uv_word,
+                tangent_word: layout.tangent_word,
+                color_word: layout.color_word,
             },
         );
         self.material_ids.grow_and_set(slot, material_slot);

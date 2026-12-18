@@ -8,6 +8,7 @@ use bevy_shader::load_shader_library;
 pub use binder::prepare_raytracing_scene_resources;
 pub use binder::{RaytracingSceneBindings, RaytracingSceneNeedsPreviousFrameData};
 pub use types::{RaytracingMesh3d, RaytracingNoSunShadow, RAY_MASK_SUN_SHADOW};
+pub use blas::{traced_layout, TracedLayout};
 
 use crate::SolariPlugins;
 use bevy_app::{App, Plugin};
