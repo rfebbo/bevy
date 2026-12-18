@@ -45,21 +45,30 @@ pub struct BlasManager {
     layouts: HashMap<AssetId<Mesh>, TracedLayout>,
 }
 
-/// **How a mesh's vertices lie in its slab, for the tracer** (place-99, 2026-12-18): its stride in 4-byte words, and the
-/// word each of its uv, tangent and colour starts at (0: it has none). Bevy lays a vertex out by attribute id, position
-/// first and normal after it; the rest are wherever their ids put them. Until then only a mesh of exactly position,
-/// normal, uv and tangent was traced, and `place-99` traced a copy of every other.
+/// **How a mesh's vertices lie in its slab, for the tracer** (place-99, 2026-12-18): its stride in 4-byte words, and for its
+/// normal, uv, tangent and colour the word each starts at and how it is stored, as `word | format << 16` (0: it has none;
+/// formats [`TRACED_F32`], [`TRACED_SNORM8X4`], [`TRACED_UNORM16X2`], [`TRACED_UNORM16X4`] — what `bindings.wesl`'s
+/// `load_vertex` unpacks). Bevy lays a vertex out by attribute id, position first; the rest are wherever their ids put
+/// them. Until then only a mesh of exactly f32 position, normal, uv and tangent was traced, and `place-99` traced a copy of
+/// every other — its plants' packed ones (8-bit normals and tangents, 16-bit uvs and colours) among them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TracedLayout {
     pub stride_words: u32,
-    pub uv_word: u32,
-    pub tangent_word: u32,
-    pub color_word: u32,
+    pub normal: u32,
+    pub uv: u32,
+    pub tangent: u32,
+    pub color: u32,
 }
+
+pub const TRACED_F32: u32 = 1;
+pub const TRACED_SNORM8X4: u32 = 2;
+pub const TRACED_UNORM16X2: u32 = 3;
+pub const TRACED_UNORM16X4: u32 = 4;
 
 impl Default for TracedLayout {
     fn default() -> Self {
-        Self { stride_words: 12, uv_word: 6, tangent_word: 8, color_word: 0 }
+        let at = |word: u32| word | TRACED_F32 << 16;
+        Self { stride_words: 12, normal: at(3), uv: at(6), tangent: at(8), color: 0 }
     }
 }
 
@@ -301,41 +310,49 @@ fn allocate_blas(
 }
 
 /// **The layout a mesh is traced with, if it can be** (place-99: [`TracedLayout`]): a triangle list with 32-bit indices,
-/// its position and normal 32-bit floats and first, and its uv, tangent and colour, where it has them, 32-bit floats too;
-/// whatever else it carries only widens the stride.
+/// its position first and in 32-bit floats (the acceleration structure reads it), a normal, and its normal, uv, tangent
+/// and colour in a format the tracer unpacks; whatever else it carries only widens the stride.
 pub fn traced_layout(mesh: &Mesh) -> Option<TracedLayout> {
     let triangle_list = mesh.primitive_topology() == PrimitiveTopology::TriangleList;
     let indexed_32 = matches!(mesh.indices(), Some(Indices::U32(..)));
     if !(mesh.enable_raytracing && triangle_list && indexed_32) {
         return None;
     }
-    let attributes: Vec<_> = mesh.attributes().map(|(attribute, _)| (attribute.id, attribute.format)).collect();
-    let lead = [(Mesh::ATTRIBUTE_POSITION.id, VertexFormat::Float32x3), (Mesh::ATTRIBUTE_NORMAL.id, VertexFormat::Float32x3)];
-    if attributes.len() < 2 || attributes[..2] != lead {
+    let mut attributes = mesh.attributes().map(|(attribute, _)| (attribute.id, attribute.format));
+    if attributes.next() != Some((Mesh::ATTRIBUTE_POSITION.id, VertexFormat::Float32x3)) {
         return None;
     }
-    let mut layout = TracedLayout { stride_words: 0, uv_word: 0, tangent_word: 0, color_word: 0 };
-    let mut bytes = 24u64;
-    for &(id, format) in &attributes[2..] {
+    let mut layout = TracedLayout { stride_words: 0, normal: 0, uv: 0, tangent: 0, color: 0 };
+    let mut bytes = 12u64;
+    for (id, format) in attributes {
         let word = (bytes / 4) as u32;
-        let want = if id == Mesh::ATTRIBUTE_UV_0.id {
-            layout.uv_word = word;
-            Some(VertexFormat::Float32x2)
-        } else if id == Mesh::ATTRIBUTE_TANGENT.id {
-            layout.tangent_word = word;
-            Some(VertexFormat::Float32x4)
-        } else if id == Mesh::ATTRIBUTE_COLOR.id {
-            layout.color_word = word;
-            Some(VertexFormat::Float32x4)
+        let code = match format {
+            VertexFormat::Float32x2 | VertexFormat::Float32x3 | VertexFormat::Float32x4 => TRACED_F32,
+            VertexFormat::Snorm8x4 => TRACED_SNORM8X4,
+            VertexFormat::Unorm16x2 => TRACED_UNORM16X2,
+            VertexFormat::Unorm16x4 => TRACED_UNORM16X4,
+            _ => 0,
+        };
+        // What each is read as, and so which of the formats it may be in.
+        let slot = if id == Mesh::ATTRIBUTE_NORMAL.id && matches!(format, VertexFormat::Float32x3 | VertexFormat::Snorm8x4) {
+            Some(&mut layout.normal)
+        } else if id == Mesh::ATTRIBUTE_UV_0.id && matches!(format, VertexFormat::Float32x2 | VertexFormat::Unorm16x2) {
+            Some(&mut layout.uv)
+        } else if id == Mesh::ATTRIBUTE_TANGENT.id && matches!(format, VertexFormat::Float32x4 | VertexFormat::Snorm8x4) {
+            Some(&mut layout.tangent)
+        } else if id == Mesh::ATTRIBUTE_COLOR.id && matches!(format, VertexFormat::Float32x4 | VertexFormat::Unorm16x4) {
+            Some(&mut layout.color)
+        } else if [Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id, Mesh::ATTRIBUTE_COLOR.id].contains(&id) {
+            // One of the four in a format the tracer does not unpack: not traced as it is.
+            return None;
         } else {
             None
         };
-        // A packed uv, tangent or colour is not read: the mesh is not traced as it is.
-        if want.is_some_and(|w| w != format) {
-            return None;
+        if let Some(slot) = slot {
+            *slot = word | code << 16;
         }
         bytes += format.size();
     }
     layout.stride_words = (bytes / 4) as u32;
-    (bytes % 4 == 0).then_some(layout)
+    (bytes % 4 == 0 && layout.normal != 0).then_some(layout)
 }

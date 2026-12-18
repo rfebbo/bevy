@@ -38,9 +38,10 @@ pub struct GpuInstanceGeometryIds {
     /// place-99: the slab's vertex stride in 4-byte words, and the word its colour starts at (0: none). See
     /// `blas::TracedLayout`.
     vertex_stride_words: u32,
-    uv_word: u32,
-    tangent_word: u32,
-    color_word: u32,
+    normal: u32,
+    uv: u32,
+    tangent: u32,
+    color: u32,
 }
 
 /// A world-from-local affine transform, stored transposed as three rows.
@@ -351,9 +352,10 @@ impl InstanceState {
                 index_buffer_offset: index_slice.range.start,
                 triangle_count,
                 vertex_stride_words: layout.stride_words,
-                uv_word: layout.uv_word,
-                tangent_word: layout.tangent_word,
-                color_word: layout.color_word,
+                normal: layout.normal,
+                uv: layout.uv,
+                tangent: layout.tangent,
+                color: layout.color,
             },
         );
         self.material_ids.grow_and_set(slot, material_slot);
