@@ -1,3 +1,4 @@
+mod denoise;
 mod extract;
 mod node;
 mod prepare;
@@ -39,6 +40,8 @@ use prepare::{
 };
 use tracing::warn;
 
+pub use denoise::SolariDenoise;
+
 /// Raytraced direct and indirect lighting.
 ///
 /// When using this plugin, it's highly recommended to set `shadow_maps_enabled: false` on all lights, as Solari replaces
@@ -77,6 +80,7 @@ impl Plugin for SolariLightingPlugin {
         }
 
         app.add_systems(PostUpdate, manage_prepass_double_buffers);
+        denoise::add(app);
 
         app.sub_app_mut(RenderApp)
             .add_systems(
