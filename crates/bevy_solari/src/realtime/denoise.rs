@@ -179,6 +179,16 @@ fn solari_denoise(
 ) {
     let (t, target, prepass, offset) = view.into_inner();
     let Some(pipelines) = pipelines else { return };
+    // Once each: why it did not run, if it did not (the pipelines compile in the background).
+    static SAID: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
+    let say = |i: usize, what: &str| {
+        if !SAID[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!("solari denoise: {what}");
+        }
+    };
+    if let bevy_render::render_resource::CachedPipelineState::Err(e) = pipeline_cache.get_compute_pipeline_state(pipelines.temporal) {
+        say(0, &format!("the temporal pass did not compile: {e}"));
+    }
     let (Some(temporal), Some(gbuffer), Some(depth), Some(motion), Some(view_binding)) = (
         pipeline_cache.get_compute_pipeline(pipelines.temporal),
         prepass.deferred_view(),
@@ -190,9 +200,15 @@ fn solari_denoise(
     };
     let mut atrous = Vec::with_capacity(STEPS.len());
     for id in pipelines.atrous {
-        let Some(p) = pipeline_cache.get_compute_pipeline(id) else { return };
+        let Some(p) = pipeline_cache.get_compute_pipeline(id) else {
+            if let bevy_render::render_resource::CachedPipelineState::Err(e) = pipeline_cache.get_compute_pipeline_state(id) {
+                say(1, &format!("a filter pass did not compile: {e}"));
+            }
+            return;
+        };
         atrous.push(p);
     }
+    say(2, "running");
     let output = target.get_unsampled_color_attachment().view;
     let (now, was) = (t.flip, t.flip ^ 1);
     // Filtering from `filter[from]` into the other.
