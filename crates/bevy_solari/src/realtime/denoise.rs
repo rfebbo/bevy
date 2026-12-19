@@ -134,7 +134,11 @@ fn prepare_denoise(
     device: Res<RenderDevice>,
     mut commands: Commands,
 ) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     for (entity, camera, over, textures) in &mut views {
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!("solari denoise: a view to denoise, {:?}", camera.physical_viewport_size);
+        }
         let Some(mut size) = camera.physical_viewport_size else { continue };
         if let Some(MainPassResolutionOverride(o)) = over {
             size = *o;
@@ -183,7 +187,7 @@ fn solari_denoise(
     static SAID: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
     let say = |i: usize, what: &str| {
         if !SAID[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::info!("solari denoise: {what}");
+            tracing::warn!("solari denoise: {what}");
         }
     };
     if let bevy_render::render_resource::CachedPipelineState::Err(e) = pipeline_cache.get_compute_pipeline_state(pipelines.temporal) {
@@ -196,6 +200,7 @@ fn solari_denoise(
         prepass.motion_vectors_view(),
         view_uniforms.uniforms.binding(),
     ) else {
+        say(1, "missing a pipeline or a prepass texture");
         return;
     };
     let mut atrous = Vec::with_capacity(STEPS.len());
@@ -209,6 +214,7 @@ fn solari_denoise(
         atrous.push(p);
     }
     say(2, "running");
+    tracing::trace!("solari denoise: running");
     let output = target.get_unsampled_color_attachment().view;
     let (now, was) = (t.flip, t.flip ^ 1);
     // Filtering from `filter[from]` into the other.
