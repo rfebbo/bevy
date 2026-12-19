@@ -58,7 +58,15 @@ pub(super) fn add(app: &mut bevy_app::App) {
 
 fn extract_denoise(mut main_world: ResMut<MainWorld>, mut commands: Commands) {
     let mut cameras = main_world.query::<(RenderEntity, &Camera, Has<SolariDenoise>, Has<super::SolariLighting>)>();
+    static SEEN: std::sync::Mutex<Vec<(bool, bool, bool)>> = std::sync::Mutex::new(Vec::new());
     for (entity, camera, denoise, lit) in cameras.iter(&main_world) {
+        if let Ok(mut seen) = SEEN.lock()
+            && !seen.contains(&(denoise, lit, camera.is_active))
+            && seen.len() < 16
+        {
+            seen.push((denoise, lit, camera.is_active));
+            tracing::warn!("solari denoise: a camera (denoise {denoise}, solari {lit}, active {})", camera.is_active);
+        }
         let Ok(mut e) = commands.get_entity(entity) else { continue };
         if denoise && lit && camera.is_active {
             e.insert(SolariDenoise);
