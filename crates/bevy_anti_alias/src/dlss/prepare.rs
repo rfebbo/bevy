@@ -94,8 +94,20 @@ pub fn prepare_dlss<F: DlssFeature>(
                     Arc::clone(&dlss_sdk.0),
                     &render_device,
                     &render_queue,
-                )
-                .expect("Failed to create DlssRenderContext");
+                );
+                // **Not a panic** (place-99, 2026-12-18: a fullscreen window's first frame, before it had its monitor's
+                // size, was refused with `InvalidParameters`, and the game crashed on start). This frame goes without
+                // DLSS and the next one asks again.
+                let dlss_context = match dlss_context {
+                    Ok(c) => c,
+                    Err(e) => {
+                        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            tracing::warn!("DLSS: could not start at {upscaled_resolution} ({e:?}); trying again each frame");
+                        }
+                        continue;
+                    }
+                };
 
                 let render_resolution = F::render_resolution(&dlss_context);
                 temporal_jitter.offset =
