@@ -58,15 +58,7 @@ pub(super) fn add(app: &mut bevy_app::App) {
 
 fn extract_denoise(mut main_world: ResMut<MainWorld>, mut commands: Commands) {
     let mut cameras = main_world.query::<(RenderEntity, &Camera, Has<SolariDenoise>, Has<super::SolariLighting>)>();
-    static SEEN: std::sync::Mutex<Vec<(bool, bool, bool)>> = std::sync::Mutex::new(Vec::new());
     for (entity, camera, denoise, lit) in cameras.iter(&main_world) {
-        if let Ok(mut seen) = SEEN.lock()
-            && !seen.contains(&(denoise, lit, camera.is_active))
-            && seen.len() < 16
-        {
-            seen.push((denoise, lit, camera.is_active));
-            tracing::warn!("solari denoise: a camera (denoise {denoise}, solari {lit}, active {})", camera.is_active);
-        }
         let Ok(mut e) = commands.get_entity(entity) else { continue };
         if denoise && lit && camera.is_active {
             e.insert(SolariDenoise);
@@ -142,11 +134,7 @@ fn prepare_denoise(
     device: Res<RenderDevice>,
     mut commands: Commands,
 ) {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     for (entity, camera, over, textures) in &mut views {
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::warn!("solari denoise: a view to denoise, {:?}", camera.physical_viewport_size);
-        }
         let Some(mut size) = camera.physical_viewport_size else { continue };
         if let Some(MainPassResolutionOverride(o)) = over {
             size = *o;
@@ -191,8 +179,8 @@ fn solari_denoise(
 ) {
     let (t, target, prepass, offset) = view.into_inner();
     let Some(pipelines) = pipelines else { return };
-    // Once each: why it did not run, if it did not (the pipelines compile in the background).
-    static SAID: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
+    // Once each: a pass that did not compile (they compile in the background, and until then it waits).
+    static SAID: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
     let say = |i: usize, what: &str| {
         if !SAID[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::warn!("solari denoise: {what}");
@@ -208,7 +196,6 @@ fn solari_denoise(
         prepass.motion_vectors_view(),
         view_uniforms.uniforms.binding(),
     ) else {
-        say(1, "missing a pipeline or a prepass texture");
         return;
     };
     let mut atrous = Vec::with_capacity(STEPS.len());
@@ -221,8 +208,6 @@ fn solari_denoise(
         };
         atrous.push(p);
     }
-    say(2, "running");
-    tracing::trace!("solari denoise: running");
     let output = target.get_unsampled_color_attachment().view;
     let (now, was) = (t.flip, t.flip ^ 1);
     // Filtering from `filter[from]` into the other.
